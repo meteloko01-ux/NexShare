@@ -1,10 +1,19 @@
 package com.nexshare;
 
 import android.content.Context;
+import android.os.Environment;
 import android.os.StatFs;
+import android.util.Log;
 
 import org.libtorrent4j.AddTorrentParams;
+import org.libtorrent4j.AlertListener;
+import org.libtorrent4j.AnnounceEntry;
 import org.libtorrent4j.FileStorage;
+import org.libtorrent4j.Vectors;
+import org.libtorrent4j.alerts.Alert;
+import org.libtorrent4j.alerts.AlertType;
+import org.libtorrent4j.alerts.SaveResumeDataAlert;
+import org.libtorrent4j.alerts.TorrentAlert;
 import org.libtorrent4j.Priority;
 import org.libtorrent4j.SessionHandle;
 import org.libtorrent4j.SessionManager;
@@ -15,7 +24,9 @@ import org.libtorrent4j.TorrentFlags;
 import org.libtorrent4j.TorrentHandle;
 import org.libtorrent4j.TorrentInfo;
 import org.libtorrent4j.TorrentStatus;
+import org.libtorrent4j.swig.byte_vector;
 import org.libtorrent4j.swig.file_progress_flags_t;
+import org.libtorrent4j.swig.libtorrent;
 import org.libtorrent4j.swig.settings_pack;
 import org.libtorrent4j.swig.torrent_flags_t;
 
@@ -24,16 +35,28 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** BitTorrent downloads (magnet links and .torrent files) on top of libtorrent4j. */
 public class TorrentEngine {
 
     private final SessionManager session;
     private final File torrentDir;
+    // App-private files are deleted by Android when the isolated test APK is uninstalled.
+    // Keep a second copy of metainfo beside the user's NexShare downloads so completed
+    // torrents can be recognized and rechecked after a test-app reinstall.
+    private final File sharedTorrentDir;
+    private final Set<String> pendingMetadataSaves =
+        Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
 
     public TorrentEngine(Context ctx) throws IOException {
         torrentDir = new File(ctx.getFilesDir(), "torrents");
         torrentDir.mkdirs();
+        sharedTorrentDir = new File(new File(Environment.getExternalStorageDirectory(),
+            "Download/NexShare"), ".nexshare/torrents");
+        try { sharedTorrentDir.mkdirs(); } catch (Throwable ignored) { }
         SettingsPack sp = new SettingsPack();
         // Phones usually have one Wi-Fi/5G link, not a desktop swarm. These values keep the
         // engine responsive while giving a single stream enough peers to fill that link.
@@ -65,6 +88,41 @@ public class TorrentEngine {
         sp.setInteger(settings_pack.int_types.unchoke_slots_limit.swigValue(), 20);
         session = new SessionManager(false);
         session.start(new SessionParams(sp));
+        session.addListener(new AlertListener() {
+            @Override public int[] types() {
+                return new int[] {
+                    AlertType.METADATA_RECEIVED.swig(),
+                    AlertType.SAVE_RESUME_DATA.swig(),
+                    AlertType.SAVE_RESUME_DATA_FAILED.swig()
+                };
+            }
+
+            @Override public void alert(Alert<?> alert) {
+                try {
+                    if (alert.type() == AlertType.METADATA_RECEIVED) {
+                        TorrentHandle h = ((TorrentAlert<?>) alert).handle();
+                        if (h != null && h.isValid()) {
+                            String hash = h.infoHash().toHex();
+                            if (pendingMetadataSaves.add(hash)) {
+                                h.saveResumeData(TorrentHandle.SAVE_INFO_DICT);
+                            }
+                        }
+                    } else if (alert.type() == AlertType.SAVE_RESUME_DATA) {
+                        AddTorrentParams params = ((SaveResumeDataAlert) alert).params();
+                        String hash = params.getInfoHashes().getBest().toHex();
+                        if (pendingMetadataSaves.remove(hash)) {
+                            byte_vector encoded = libtorrent.write_torrent_file_buf_ex(params.swig());
+                            persistTorrentMetadata(hash, Vectors.byte_vector2bytes(encoded));
+                        }
+                    } else if (alert.type() == AlertType.SAVE_RESUME_DATA_FAILED) {
+                        TorrentHandle h = ((TorrentAlert<?>) alert).handle();
+                        if (h != null && h.isValid()) pendingMetadataSaves.remove(h.infoHash().toHex());
+                    }
+                } catch (Throwable e) {
+                    Log.w("NexShareTorrent", "could not persist magnet metadata: " + e.getMessage());
+                }
+            }
+        });
         session.startDht();
     }
 
@@ -87,17 +145,28 @@ public class TorrentEngine {
                 t.hash = p.getInfoHashes().getBest().toHex();
                 String dn = p.getName();
                 if (dn != null && !dn.isEmpty()) t.name = dn;
-                // Metadata only by default: no payload is fetched before the file selection is
-                // applied (applyPriority() turns the files back on). This is what lets the
-                // qBittorrent-style picker work with magnets, where metadata arrives over the
-                // network only while the torrent is running.
-                session.download(magnet, dir, metadataFlags());
+                File savedMetadata = findTorrentMetadata(t.hash);
+                if (savedMetadata.isFile()) {
+                    TorrentInfo ti = new TorrentInfo(savedMetadata);
+                    if (t.hash.equalsIgnoreCase(ti.infoHash().toHex())) {
+                        t.name = ti.name();
+                        t.total = ti.totalSize();
+                        // Re-add using the saved info dictionary. libtorrent can now recheck
+                        // existing files in Download/NexShare without another metadata lookup.
+                        session.download(ti, dir, null, null, null, metadataFlags());
+                    } else {
+                        session.download(magnet, dir, metadataFlags());
+                    }
+                } else {
+                    // Metadata only by default: no payload is fetched before file selection.
+                    session.download(magnet, dir, metadataFlags());
+                }
             } else {
                 TorrentInfo ti = new TorrentInfo(torrentFile);
                 t.hash = ti.infoHash().toHex();
                 t.name = ti.name();
                 t.total = ti.totalSize();
-                write(new File(torrentDir, t.hash + ".torrent"), torrentFile);
+                persistTorrentMetadata(t.hash, torrentFile);
                 // Start held for a moment: refresh()/applyPriority() releases the payload as
                 // soon as the picker decision is known, so a paused add cannot sneak bytes in
                 // between session.download() and the pause.
@@ -115,7 +184,7 @@ public class TorrentEngine {
         for (DownloadManager.Task t : tasks) {
             if (!t.type.equals("torrent") || t.hash == null) continue;
             try {
-                File f = new File(torrentDir, t.hash + ".torrent");
+                File f = findTorrentMetadata(t.hash);
                 File dir = new File(t.dest);
                 // A torrent waiting for the user's file selection must not start fetching
                 // payload after a restart either; metadata-only until the picker confirms.
@@ -322,6 +391,33 @@ public class TorrentEngine {
             } catch (Exception ignored) { }
         }
         return list;
+    }
+
+    /** Adds fallback tracker URLs to an existing addon torrent and nudges DHT discovery. */
+    public void ensureTrackers(DownloadManager.Task t, Collection<String> urls) {
+        TorrentHandle h = handle(t);
+        if (h == null || !h.isValid() || urls == null || urls.isEmpty()) return;
+        try {
+            Set<String> present = new HashSet<>();
+            for (AnnounceEntry entry : h.trackers()) present.add(entry.url());
+            boolean added = false;
+            for (String url : urls) {
+                if (url == null || url.trim().isEmpty() || !present.add(url)) continue;
+                h.addTracker(new AnnounceEntry(url));
+                added = true;
+            }
+            if (added) h.forceReannounce();
+            h.forceDHTAnnounce();
+        } catch (Throwable e) {
+            Log.w("NexShareTorrent", "tracker refresh failed: " + e.getMessage());
+        }
+    }
+
+    /** Number of trackers actually attached to the native torrent handle. */
+    public int trackerCount(DownloadManager.Task t) {
+        TorrentHandle h = handle(t);
+        if (h == null || !h.isValid()) return 0;
+        try { return h.trackers().size(); } catch (Throwable ignored) { return 0; }
     }
 
     /** Prioritizes the biggest video file as soon as metadata arrives (best guess for streaming). */
@@ -668,6 +764,8 @@ public class TorrentEngine {
             h.setFlags(TorrentFlags.AUTO_MANAGED);
             h.resume();
             applyPriority(t);
+            h.forceDHTAnnounce();
+            if (!h.trackers().isEmpty()) h.forceReannounce();
         } catch (Throwable ignored) { }
     }
 
@@ -703,6 +801,52 @@ public class TorrentEngine {
             return h != null && h.isValid() ? h : null;
         } catch (Throwable e) {
             return null;
+        }
+    }
+
+    /** Internal metadata wins; shared cache survives isolated test-app uninstall/reinstall. */
+    private File findTorrentMetadata(String hash) {
+        File internal = new File(torrentDir, hash + ".torrent");
+        if (internal.isFile()) return internal;
+        File shared = new File(sharedTorrentDir, hash + ".torrent");
+        return shared.isFile() ? shared : internal;
+    }
+
+    private void persistTorrentMetadata(String hash, byte[] data) {
+        if (hash == null || hash.isEmpty() || data == null || data.length == 0) return;
+        try { writeAtomically(new File(torrentDir, hash + ".torrent"), data); }
+        catch (Throwable e) {
+            Log.w("NexShareTorrent", "internal metadata write failed: " + e.getMessage());
+        }
+        try {
+            if (!sharedTorrentDir.isDirectory() && !sharedTorrentDir.mkdirs()) {
+                throw new IOException("shared metadata folder unavailable");
+            }
+            writeAtomically(new File(sharedTorrentDir, hash + ".torrent"), data);
+        } catch (Throwable e) {
+            // Continue working with app-private storage if Android has not granted
+            // all-files access. The shared copy is a resilience enhancement.
+            Log.w("NexShareTorrent", "shared metadata cache unavailable: " + e.getMessage());
+        }
+    }
+
+    private static void writeAtomically(File target, byte[] data) throws IOException {
+        File parent = target.getParentFile();
+        if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) {
+            throw new IOException("metadata directory unavailable");
+        }
+        File temp = new File(parent, target.getName() + ".tmp");
+        try (OutputStream out = new FileOutputStream(temp)) {
+            out.write(data);
+            out.flush();
+        }
+        if (target.exists() && !target.delete()) {
+            temp.delete();
+            throw new IOException("cannot replace metadata file");
+        }
+        if (!temp.renameTo(target)) {
+            temp.delete();
+            throw new IOException("cannot commit metadata file");
         }
     }
 

@@ -74,6 +74,16 @@ public class WebApi implements HttpServer.Handler {
             return v.length;
         }
     };
+    // Public fallback trackers are used only when the configured CineBiel stream
+    // contains no tracker sources. This prevents a hash-only magnet from depending on DHT
+    // bootstrap alone for its first metadata exchange.
+    private static final String[] DEFAULT_ADDON_TRACKERS = new String[] {
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://open.demonii.com:1337/announce"
+    };
+
     private final SecureRandom rnd = new SecureRandom();
     private long[] lastCpu;
     private long lastProcCpu = -1;
@@ -3413,19 +3423,29 @@ public class WebApi implements HttpServer.Handler {
         }
     }
 
-    /** Builds the magnet for an addon request, keeping the tracker list Torrentio gave us. */
-    private static String addonMagnet(HttpServer.Request req, String hash) {
-        StringBuilder m = new StringBuilder("magnet:?xt=urn:btih:").append(hash);
+    /** Returns tracker URLs supplied by CineBiel, or a small public fallback set if absent. */
+    private static List<String> addonTrackerUrls(HttpServer.Request req) {
         java.util.LinkedHashSet<String> trackers = new java.util.LinkedHashSet<>();
-        for (String raw : req.params("tr")) {
-            if (raw == null) continue;
-            for (String s : raw.split("\\|")) {
-                s = s.trim();
-                if (!s.isEmpty() && !s.startsWith("dht:")) trackers.add(s);
+        if (req != null) {
+            for (String raw : req.params("tr")) {
+                if (raw == null) continue;
+                for (String s : raw.split("\\|")) {
+                    s = s.trim();
+                    if (!s.isEmpty() && !s.startsWith("dht:")) trackers.add(s);
+                }
             }
         }
+        if (trackers.isEmpty()) {
+            Collections.addAll(trackers, DEFAULT_ADDON_TRACKERS);
+        }
+        return new ArrayList<>(trackers);
+    }
+
+    /** Builds the addon magnet, preserving CineBiel tracker hints and supplying fallbacks when absent. */
+    private static String addonMagnet(HttpServer.Request req, String hash) {
+        StringBuilder m = new StringBuilder("magnet:?xt=urn:btih:").append(hash);
         int n = 0;
-        for (String tr : trackers) {
+        for (String tr : addonTrackerUrls(req)) {
             if (n++ >= 25) break;
             m.append("&tr=").append(encodeQuery(tr));
         }
@@ -3534,6 +3554,7 @@ public class WebApi implements HttpServer.Handler {
             res.error(503, "torrent engine unavailable");
             return;
         }
+        te.ensureTrackers(t, addonTrackerUrls(req));
         // A newly-added magnet is held in metadata-only mode. Explicitly make its
         // native handle auto-managed and resumed before waiting for the file list.
         if (t.fromAddon && t.selected == null && te.listFiles(t).isEmpty()) {
@@ -3833,6 +3854,8 @@ public class WebApi implements HttpServer.Handler {
             res.error(503, "torrent engine unavailable");
             return;
         }
+        // Apply tracker hints/fallbacks to existing handles as well as newly-created magnets.
+        te.ensureTrackers(t, addonTrackerUrls(req));
         // This direct playback route used to wait on listFiles() without ever resuming
         // the metadata-only handle. Ensure libtorrent is actively searching the swarm.
         if (t.fromAddon && t.selected == null && te.listFiles(t).isEmpty()) {
@@ -3865,18 +3888,12 @@ public class WebApi implements HttpServer.Handler {
             dm.list();
             lastAddonTaskStatus = t.status == null ? "" : t.status;
             lastAddonTorrentBytes = t.done;
-            java.util.Set<String> trackers = new java.util.LinkedHashSet<>();
-            for (String raw : req.params("tr")) {
-                if (raw == null) continue;
-                for (String tracker : raw.split("\\|")) {
-                    tracker = tracker.trim();
-                    if (!tracker.isEmpty()) trackers.add(tracker);
-                }
-            }
+            int trackerCount = te.trackerCount(t);
+            if (trackerCount == 0) trackerCount = addonTrackerUrls(req).size();
             lastAddonStatus = "Torrent recebido, mas os metadados nao chegaram";
             lastAddonError = "metadados nao chegaram em " + timeoutMs + " ms"
                 + " (peers=" + t.peers + ", seeds=" + t.seeds
-                + ", trackers=" + trackers.size() + ", status=" + t.status + ")";
+                + ", trackers=" + trackerCount + ", status=" + t.status + ")";
             res.error(503, lastAddonError);
             return;
         }
