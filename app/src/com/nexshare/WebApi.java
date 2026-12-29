@@ -107,6 +107,7 @@ public class WebApi implements HttpServer.Handler {
     private volatile long lastAddonContiguousBytes;
     private volatile long lastAddonSourceLength;
     private volatile boolean lastAddonSourceExists;
+    private volatile String lastAddonHlsSessionId = "";
 
     public WebApi(Context ctx, HttpServer[] serverRef) {
         this.ctx = ctx.getApplicationContext();
@@ -795,71 +796,91 @@ public class WebApi implements HttpServer.Handler {
         res.json(200, "{\"ok\":true}");
     }
 
-    /** Serves the growing event playlist and the finished MPEG-TS segments. */
+    /** Serves a live EVENT playlist and only completed MPEG-TS segments. */
     private void hls(HttpServer.Request req, HttpServer.Response res) throws IOException {
         LiveHls.Session session = LiveHls.get(req.param("session"));
         if (session == null) {
-            res.error(404, "sessão não encontrada");
+            res.error(410, "sessão HLS expirou ou foi encerrada");
             return;
         }
         session.touch();
         String name = req.param("file");
         if (name == null || name.isEmpty()) name = "index.m3u8";
+
         if ("index.m3u8".equals(name)) {
-            String playlist = readSmallText(session.playlist, 1 << 20);
-            if (playlist == null || !playlist.contains("#EXTINF")) {
-                res.header("Cache-Control", "no-store");
-                res.error(404, "playlist ainda vazia");
-                return;
+            String playlist = LiveHls.playlistText(session);
+            if (playlist == null) {
+                if (!session.processAlive()) {
+                    String detail = session.errorTail();
+                    res.error(502, "FFmpeg encerrou antes de gerar a playlist"
+                        + (detail.isEmpty() ? "" : ": " + detail));
+                    return;
+                }
+                // A live EVENT playlist is reloadable while the torrent supplies its first pieces.
+                // Never return 404 just because FFmpeg is still probing/waiting.
+                playlist = LiveHls.waitingPlaylist();
             }
-            String token = getOrCreateStreamToken();
-            StringBuilder out = new StringBuilder(playlist.length() + 256);
             boolean addonPlayback = "1".equals(req.param("addon"));
+            String token = getOrCreateStreamToken();
+            StringBuilder body = new StringBuilder(playlist.length() + 256);
             for (String line : playlist.split("\n", -1)) {
                 String trimmed = line.trim();
                 if (trimmed.matches("seg[0-9]{6}\\.ts")) {
-                    out.append("/api/hls?session=").append(encodeQuery(session.id))
+                    body.append("/api/hls?session=").append(encodeQuery(session.id))
                         .append("&file=").append(encodeQuery(trimmed))
                         .append("&token=").append(encodeQuery(token));
-                    if (addonPlayback) out.append("&addon=1");
+                    if (addonPlayback) body.append("&addon=1");
                 } else {
-                    out.append(line);
+                    body.append(line);
                 }
-                out.append('\n');
+                body.append('\n');
             }
             res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
             res.header("Access-Control-Allow-Origin", "*");
-            byte[] body = out.toString().getBytes(StandardCharsets.UTF_8);
-            OutputStream playlistOut = trackAddonOutput(req,
-                res.begin(200, "application/vnd.apple.mpegurl", body.length));
-            playlistOut.write(body);
-            playlistOut.flush();
+            res.text(200, "application/vnd.apple.mpegurl", body.toString());
             return;
         }
+
         if (!name.matches("seg[0-9]{6}\\.ts")) {
             res.error(400, "arquivo inválido");
             return;
         }
-        File seg = session.segment(name);
-        if (!seg.isFile()) {
-            res.error(404, "segmento ainda não disponível");
+        File segment = session.segment(name);
+        long waitUntil = System.currentTimeMillis() + 1800L;
+        while (!segment.isFile() && session.processAlive()
+                && System.currentTimeMillis() < waitUntil) {
+            try { Thread.sleep(100L); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (!segment.isFile()) {
+            if (session.processAlive()) {
+                res.header("Retry-After", "1");
+                res.header("Cache-Control", "no-store");
+                res.error(503, "segmento ainda está sendo gerado");
+            } else {
+                res.error(410, "segmento não existe mais; sessão encerrada");
+            }
             return;
         }
-        long len = seg.length();
+        long len = segment.length();
         if (len <= 0) {
-            res.error(404, "segmento vazio");
+            res.header("Retry-After", "1");
+            res.error(session.processAlive() ? 503 : 410, "segmento vazio ou ainda não finalizado");
             return;
         }
         long start = 0, end = len - 1;
         boolean partial = false;
         String range = req.header("range");
         if (range != null && range.startsWith("bytes=") && !range.contains(",")) {
-            String[] r = range.substring(6).split("-", -1);
+            String[] values = range.substring(6).split("-", -1);
             try {
-                if (r[0].isEmpty()) start = Math.max(0, len - Long.parseLong(r[1]));
+                if (values[0].isEmpty()) start = Math.max(0, len - Long.parseLong(values[1]));
                 else {
-                    start = Long.parseLong(r[0]);
-                    if (!r[1].isEmpty()) end = Math.min(Long.parseLong(r[1]), len - 1);
+                    start = Long.parseLong(values[0]);
+                    if (!values[1].isEmpty()) end = Math.min(Long.parseLong(values[1]), len - 1);
                 }
                 partial = true;
             } catch (NumberFormatException | ArrayIndexOutOfBoundsException ignored) { }
@@ -872,21 +893,25 @@ public class WebApi implements HttpServer.Handler {
         long count = end - start + 1;
         res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
         res.header("Accept-Ranges", "bytes");
+        res.header("Access-Control-Allow-Origin", "*");
         if (partial) res.header("Content-Range", "bytes " + start + "-" + end + "/" + len);
-        OutputStream out = trackAddonOutput(req,
+        if ("HEAD".equals(req.method)) {
+            res.begin(partial ? 206 : 200, "video/mp2t", count);
+            return;
+        }
+        OutputStream output = trackAddonOutput(req,
             res.begin(partial ? 206 : 200, "video/mp2t", count));
-        if ("HEAD".equals(req.method)) return;
-        try (RandomAccessFile raf = new RandomAccessFile(seg, "r")) {
+        try (RandomAccessFile raf = new RandomAccessFile(segment, "r")) {
             raf.seek(start);
-            byte[] buf = new byte[64 * 1024];
+            byte[] buffer = new byte[64 * 1024];
             long left = count;
             while (left > 0) {
-                int n = raf.read(buf, 0, (int) Math.min(buf.length, left));
+                int n = raf.read(buffer, 0, (int) Math.min(buffer.length, left));
                 if (n <= 0) break;
-                out.write(buf, 0, n);
+                output.write(buffer, 0, n);
                 left -= n;
             }
-            out.flush();
+            output.flush();
         }
     }
 
@@ -905,23 +930,40 @@ public class WebApi implements HttpServer.Handler {
         }
     }
 
-    /** Counts media bytes actually written to responses opened through this addon's URLs. */
+    /** Counts actual addon media bytes and associates HLS segments with their session. */
     private OutputStream trackAddonOutput(HttpServer.Request req, OutputStream raw) {
         boolean addonUrl = req != null && req.path != null && req.path.startsWith("/addon/");
-        boolean addonHls = req != null && "/api/hls".equals(req.path) && "1".equals(req.param("addon"));
-        if (!addonUrl && !addonHls) return raw;
+        boolean addonHlsSegment = req != null && "/api/hls".equals(req.path)
+            && "1".equals(req.param("addon")) && req.param("file") != null
+            && req.param("file").endsWith(".ts");
+        if (!addonUrl && !addonHlsSegment) return raw;
+        final LiveHls.Session hlsSession = addonHlsSegment
+            ? LiveHls.get(req.param("session")) : null;
         return new FilterOutputStream(raw) {
-            @Override public void write(int b) throws IOException {
-                out.write(b);
+            @Override public void write(int value) throws IOException {
+                out.write(value);
                 addonBytesSentTotal.incrementAndGet();
                 long sent = addonBytesSentThisRequest.incrementAndGet();
-                if (addonHls) lastAddonStatus = "Sessao HLS ativa; enviados " + sent + " bytes de segmentos";
+                if (hlsSession != null) {
+                    hlsSession.addHttpBytes(1);
+                    lastAddonStatus = "HLS ativo: enviados " + hlsSession.httpBytesSent()
+                        + " bytes de segmentos";
+                } else if (addonUrl) {
+                    lastAddonStatus = "NexShare enviou " + sent + " bytes nesta conexão";
+                }
             }
-            @Override public void write(byte[] b, int off, int len) throws IOException {
-                out.write(b, off, len);
-                addonBytesSentTotal.addAndGet(len);
-                long sent = addonBytesSentThisRequest.addAndGet(len);
-                if (addonHls) lastAddonStatus = "Sessao HLS ativa; enviados " + sent + " bytes de segmentos";
+            @Override public void write(byte[] buffer, int offset, int length) throws IOException {
+                out.write(buffer, offset, length);
+                if (length <= 0) return;
+                addonBytesSentTotal.addAndGet(length);
+                long sent = addonBytesSentThisRequest.addAndGet(length);
+                if (hlsSession != null) {
+                    hlsSession.addHttpBytes(length);
+                    lastAddonStatus = "HLS ativo: enviados " + hlsSession.httpBytesSent()
+                        + " bytes de segmentos";
+                } else if (addonUrl) {
+                    lastAddonStatus = "NexShare enviou " + sent + " bytes nesta conexão";
+                }
             }
         };
     }
@@ -3310,7 +3352,7 @@ public class WebApi implements HttpServer.Handler {
         put(m, "name", "NexShare Debrid");
         put(m, "description", "Seu celular como debrid: escolha o stream e ele baixa e entrega na hora. Cache configurável, múltiplos scrapers.");
         put(m, "types", new JSONArray().put("movie").put("series"));
-        JSONArray idPrefixes = new JSONArray().put("tt");
+        JSONArray idPrefixes = new JSONArray().put("tt").put("tmdb:");
         JSONObject streamRes = new JSONObject();
         put(streamRes, "name", "stream");
         put(streamRes, "types", new JSONArray().put("movie").put("series"));
@@ -3391,6 +3433,12 @@ public class WebApi implements HttpServer.Handler {
         return id;
     }
 
+    private static boolean supportedAddonId(String raw) {
+        String id = normalizeAddonId(raw);
+        return id.matches("(?i)^tt[0-9]+(?::[0-9]+(?::[0-9]+)?)?$")
+            || id.matches("(?i)^tmdb:[0-9]+(?::[0-9]+(?::[0-9]+)?)?$");
+    }
+
     /** Performs one scraper request; caller handles caching and fallback. */
     private JSONObject fetchScraperJson(String base, String type, String id) throws IOException {
         String url = base + "/stream/" + type + "/"
@@ -3458,7 +3506,7 @@ public class WebApi implements HttpServer.Handler {
         String type = slash < 0 ? "" : inner.substring(0, slash);
         String id = slash < 0 ? "" : inner.substring(slash + 1);
         res.header("Access-Control-Allow-Origin", "*");
-        if ((!type.equals("movie") && !type.equals("series")) || !id.startsWith("tt")) {
+        if ((!type.equals("movie") && !type.equals("series")) || !supportedAddonId(id)) {
             res.json(200, "{\"streams\":[]}");
             return;
         }
@@ -3663,33 +3711,56 @@ public class WebApi implements HttpServer.Handler {
         res.json(200, o.toString());
     }
 
-    /** Real-time view of Nuvio requests and torrent tasks handled by this phone. */
+    /** Real-time view of Nuvio requests, live HLS processes and torrent tasks. */
     private void addonActivity(HttpServer.Response res) throws IOException {
+        DownloadManager dm = DownloadManager.get(ctx);
+        dm.list();
+        LiveHls.Session hls = LiveHls.get(lastAddonHlsSessionId);
         JSONObject out = new JSONObject();
-        put(out, "activeStreams", activeAddonStreams.get());
+        put(out, "activeStreams", activeAddonStreams.get() + LiveHls.activeSessions());
         put(out, "bytesSentTotal", addonBytesSentTotal.get());
-        put(out, "bytesSentThisRequest", addonBytesSentThisRequest.get());
+        put(out, "bytesSentThisRequest", hls != null
+            ? hls.httpBytesSent() : addonBytesSentThisRequest.get());
         put(out, "lastRequestAt", lastAddonRequestAt);
         put(out, "lastRequestEndedAt", lastAddonRequestEndedAt);
         put(out, "lastHash", lastAddonHash);
         put(out, "lastFile", lastAddonFile);
         put(out, "lastStatus", lastAddonStatus);
         put(out, "lastError", lastAddonError);
-        put(out, "taskStatus", lastAddonTaskStatus);
+        put(out, "taskStatus", hls != null && hls.ref != null
+            ? hls.ref.status() : lastAddonTaskStatus);
         put(out, "mediaType", lastAddonMediaType);
         put(out, "conversion", lastAddonConversion);
         put(out, "torrentBytes", lastAddonTorrentBytes);
-        put(out, "fileBytes", lastAddonFileBytes);
-        put(out, "contiguousBytes", lastAddonContiguousBytes);
+        put(out, "fileBytes", hls != null && hls.ref != null
+            ? hls.ref.downloaded() : lastAddonFileBytes);
+        put(out, "contiguousBytes", hls != null && hls.ref != null
+            ? hls.ref.contiguous() : lastAddonContiguousBytes);
         put(out, "sourceLength", lastAddonSourceLength);
         put(out, "sourceExists", lastAddonSourceExists);
-        put(out, "ffmpegState", LiveRemux.lastState());
-        put(out, "ffmpegError", LiveRemux.lastError());
-        put(out, "ffmpegInputBytes", LiveRemux.lastInputBytes());
-        put(out, "ffmpegOutputBytes", LiveRemux.lastOutputBytes());
-        put(out, "ffmpegExitCode", LiveRemux.lastExitCode());
+        if (hls != null) {
+            put(out, "ffmpegState", hls.state);
+            put(out, "ffmpegError", hls.errorTail());
+            put(out, "ffmpegInputBytes", hls.inputBytes());
+            put(out, "ffmpegOutputBytes", hls.generatedBytes());
+            put(out, "ffmpegExitCode", hls.exitCode);
+            put(out, "hlsSession", hls.id);
+            put(out, "hlsSegments", hls.generatedSegments());
+            put(out, "hlsHttpBytesSent", hls.httpBytesSent());
+            put(out, "hlsProcessAlive", hls.processAlive());
+        } else {
+            put(out, "ffmpegState", LiveRemux.lastState());
+            put(out, "ffmpegError", LiveRemux.lastError());
+            put(out, "ffmpegInputBytes", LiveRemux.lastInputBytes());
+            put(out, "ffmpegOutputBytes", LiveRemux.lastOutputBytes());
+            put(out, "ffmpegExitCode", LiveRemux.lastExitCode());
+            put(out, "hlsSession", "");
+            put(out, "hlsSegments", 0);
+            put(out, "hlsHttpBytesSent", 0);
+            put(out, "hlsProcessAlive", false);
+        }
         JSONArray tasks = new JSONArray();
-        for (DownloadManager.Task task : DownloadManager.get(ctx).getTorrentTasks()) {
+        for (DownloadManager.Task task : dm.getTorrentTasks()) {
             if (!task.fromAddon) continue;
             JSONObject item = task.toJson();
             put(item, "streaming", task.priorityFile >= 0);
@@ -3791,6 +3862,7 @@ public class WebApi implements HttpServer.Handler {
         lastAddonContiguousBytes = 0;
         lastAddonSourceLength = 0;
         lastAddonSourceExists = false;
+        lastAddonHlsSessionId = "";
         addonBytesSentThisRequest.set(0);
         lastAddonStatus = "Pedido de reproducao recebido do Nuvio";
         activeAddonStreams.incrementAndGet();
@@ -3801,14 +3873,23 @@ public class WebApi implements HttpServer.Handler {
                 lastAddonStatus = "NexShare enviou " + sent + " bytes de video nesta requisicao";
                 lastAddonError = "";
             } else {
-                boolean hlsStarted = lastAddonStatus.startsWith("Sessao HLS iniciada");
+                boolean hlsStarted = !lastAddonHlsSessionId.isEmpty()
+                    || lastAddonStatus.startsWith("Sessao HLS iniciada")
+                    || lastAddonStatus.startsWith("Sessão HLS iniciada");
                 if (!hlsStarted && !"Torrent recebido, mas os metadados nao chegaram".equals(lastAddonStatus)) {
                     lastAddonStatus = "Pedido chegou ao NexShare, mas 0 bytes de video foram enviados";
                 }
                 if (!hlsStarted && lastAddonError.isEmpty()) {
-                    lastAddonError = lastAddonConversion
-                        ? ("FFmpeg: " + LiveRemux.lastState() + (LiveRemux.lastError().isEmpty() ? "" : " — " + LiveRemux.lastError()))
-                        : "A resposta terminou antes de enviar dados de video";
+                    LiveHls.Session hls = LiveHls.get(lastAddonHlsSessionId);
+                    if (hls != null) {
+                        lastAddonError = "HLS: " + hls.state
+                            + (hls.errorTail().isEmpty() ? "" : " — " + hls.errorTail());
+                    } else {
+                        lastAddonError = lastAddonConversion
+                            ? ("FFmpeg: " + LiveRemux.lastState()
+                                + (LiveRemux.lastError().isEmpty() ? "" : " — " + LiveRemux.lastError()))
+                            : "A resposta terminou antes de enviar dados de vídeo";
+                    }
                 }
             }
         } catch (IOException e) {
@@ -3823,188 +3904,193 @@ public class WebApi implements HttpServer.Handler {
 
     private void addonStreamFileInternal(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
         String hash = req.param("h");
-        if (hash == null || hash.length() < 20) {
-            lastAddonStatus = "InfoHash invalido recebido da TV";
-            lastAddonError = "hash invalido";
-            res.error(400, "hash invalido");
+        if (hash == null || !hash.matches("(?i)^[0-9a-f]{40,64}$")) {
+            lastAddonStatus = "InfoHash inválido recebido da TV";
+            lastAddonError = "hash inválido";
+            res.error(400, "hash inválido");
             return;
         }
         hash = hash.toLowerCase(Locale.ROOT);
         int want = -1;
-        try {
-            want = Integer.parseInt(req.param("i"));
-        } catch (Exception ignored) { }
+        try { want = Integer.parseInt(req.param("i")); } catch (Exception ignored) { }
+
         DownloadManager dm = DownloadManager.get(ctx);
-        DownloadManager.Task t = dm.findByHash(hash);
-        if (t == null) {
-            t = dm.addUrl(addonMagnet(req, hash), DownloadManager.defaultDir());
-            t.fromAddon = true;
-            // Nothing downloads until the exact file is known, but the torrent must keep
-            // running long enough to fetch the metadata from the swarm.
-            t.awaitingSelection = true;
+        DownloadManager.Task task = dm.findByHash(hash);
+        if (task == null) {
+            // Isolate addon torrents by info-hash. A shared folder let different torrents
+            // with equal relative filenames overwrite one another on disk.
+            File addonDir = new File(DownloadManager.defaultDir(), ".nexshare/streams/" + hash);
+            task = dm.addUrl(addonMagnet(req, hash), addonDir);
+            task.fromAddon = true;
+            task.awaitingSelection = true;
             dm.save();
-        } else if (t.status.equals("paused") && dm.torrentEngine() != null
-                && dm.torrentEngine().listFiles(t).isEmpty()) {
-            dm.resume(t.id); // a paused magnet cannot fetch metadata
+        } else if ("paused".equals(task.status) && dm.torrentEngine() != null
+                && dm.torrentEngine().listFiles(task).isEmpty()) {
+            dm.resume(task.id);
         }
-        TorrentEngine te = dm.torrentEngine();
-        if (te == null) {
-            lastAddonStatus = "Motor de torrent indisponivel";
+
+        TorrentEngine engine = dm.torrentEngine();
+        if (engine == null) {
+            lastAddonStatus = "Motor de torrent indisponível";
             lastAddonError = "torrent engine unavailable";
-            res.error(503, "torrent engine unavailable");
+            res.error(503, lastAddonError);
             return;
         }
-        // Apply tracker hints/fallbacks to existing handles as well as newly-created magnets.
-        te.ensureTrackers(t, addonTrackerUrls(req));
-        // This direct playback route used to wait on listFiles() without ever resuming
-        // the metadata-only handle. Ensure libtorrent is actively searching the swarm.
-        if (t.fromAddon && t.selected == null && te.listFiles(t).isEmpty()) {
-            t.awaitingSelection = true;
-            t.status = "metadata";
-            te.prepareMetadata(t);
+
+        List<String> requestedTrackers = addonTrackerUrls(req);
+        engine.ensureTrackers(task, requestedTrackers);
+        if (task.fromAddon && task.selected == null && engine.listFiles(task).isEmpty()) {
+            task.awaitingSelection = true;
+            task.status = "metadata";
+            engine.prepareMetadata(task);
             dm.save();
         }
-        lastAddonTaskStatus = t.status == null ? "" : t.status;
-        lastAddonTorrentBytes = t.done;
+
+        lastAddonTaskStatus = task.status == null ? "" : task.status;
+        lastAddonTorrentBytes = task.done;
         lastAddonStatus = "Buscando metadados do torrent no swarm";
-        // Nuvio's media request timeout is about 8 seconds. Do not hold its HTTP
-        // connection open for 15+ seconds; fail just before the client abandons it.
+        // Stay below Nuvio's short source-request timeout. The player already has its /play
+        // URL; another request may retry metadata discovery if the swarm is slow.
         int timeoutMs = Math.min(7_000, Math.max(5_000, Settings.addonMetadataTimeoutMs(ctx)));
         long deadline = System.currentTimeMillis() + timeoutMs;
         long nextRefresh = 0;
-        List<JSONObject> files = te.listFiles(t);
+        List<JSONObject> files = engine.listFiles(task);
         while (files.isEmpty() && System.currentTimeMillis() < deadline) {
             long now = System.currentTimeMillis();
             if (now >= nextRefresh) {
-                dm.list(); // refresh peer/seed/status telemetry while metadata is pending
-                lastAddonTaskStatus = t.status == null ? "" : t.status;
-                lastAddonTorrentBytes = t.done;
-                nextRefresh = now + 1000;
+                dm.list();
+                lastAddonTaskStatus = task.status == null ? "" : task.status;
+                lastAddonTorrentBytes = task.done;
+                nextRefresh = now + 1000L;
             }
-            try { Thread.sleep(250); } catch (InterruptedException e) { break; }
-            files = te.listFiles(t);
-        }
-        if (files.isEmpty()) {
-            dm.list();
-            lastAddonTaskStatus = t.status == null ? "" : t.status;
-            lastAddonTorrentBytes = t.done;
-            int trackerCount = te.trackerCount(t);
-            if (trackerCount == 0) trackerCount = addonTrackerUrls(req).size();
-            lastAddonStatus = "Torrent recebido, mas os metadados nao chegaram";
-            lastAddonError = "metadados nao chegaram em " + timeoutMs + " ms"
-                + " (peers=" + t.peers + ", seeds=" + t.seeds
-                + ", trackers=" + trackerCount + ", status=" + t.status + ")";
-            res.error(503, lastAddonError);
-            return;
-        }
-        int idx = -1;
-        if (want >= 0 && want < files.size()) {
-            if (TorrentEngine.isVideo(files.get(want).optString("path", ""))) idx = want;
-        }
-        if (idx < 0) idx = te.pickBestFile(t);
-        if (idx < 0) {
-            lastAddonStatus = "Torrent recebido, mas nenhum video foi encontrado";
-            lastAddonError = "nenhum video encontrado no torrent";
-            res.error(404, "nenhum video encontrado no torrent");
-            return;
-        }
-        // Narrow the selection only when the addon owns the torrent; a panel download keeps
-        // its own selection. This also fixes tapping a different file of the same pack after
-        // the first stream had already selected one file.
-        if (t.fromAddon) {
-            if (t.selected == null || t.selected.length != 1 || t.selected[0] != idx) {
-                te.setSelection(t, new int[]{idx});
-            }
-            t.awaitingSelection = false;
-        }
-        te.prioritizeFile(t, idx, t.fromAddon || t.awaitingSelection);
-        dm.resume(t.id);
-        dm.save();
-        String rel = files.get(idx).optString("path", "");
-        String path = files.get(idx).optString("fullPath", "");
-        if (t.name == null || t.name.trim().isEmpty() || "magnet".equalsIgnoreCase(t.name)) {
-            String displayName = new File(rel).getName();
-            if (!displayName.isEmpty()) t.name = displayName;
-        }
-        dm.save();
-        if (path.isEmpty()) path = new File(t.dest, rel).getAbsolutePath();
-        // Serve the media from this same request instead of redirecting to /api/live or
-        // /api/file. Nuvio/libmpv is happier with one stable media URL, and removing the
-        // redirect also removes the race where the player reached the next endpoint before
-        // libtorrent had created the file (the old HTTPS 503 / "invalid content" error).
-        File source = new File(path);
-        long fileDeadline = System.currentTimeMillis() + 15_000;
-        while (!source.isFile() && System.currentTimeMillis() < fileDeadline) {
-            try { Thread.sleep(200); } catch (InterruptedException e) { break; }
-        }
-        // The file may be preallocated/sparse while its torrent is still downloading.
-        // Never treat its current physical length as a complete local file: that sends only
-        // the first few seconds and closes FFmpeg at the end of the current partial file.
-        // Require an unambiguous StreamRef and keep that exact reference for the whole stream.
-        DownloadManager.StreamRef earlyStream = dm.locateTorrentFile(source);
-        long refDeadline = System.currentTimeMillis() + 5000;
-        while (earlyStream == null && System.currentTimeMillis() < refDeadline) {
-            try { Thread.sleep(150); } catch (InterruptedException e) {
+            try { Thread.sleep(250L); }
+            catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             }
-            earlyStream = dm.locateTorrentFile(source);
+            files = engine.listFiles(task);
         }
-        lastAddonSourceExists = source.isFile();
-        lastAddonSourceLength = source.isFile() ? source.length() : 0;
-        lastAddonFileBytes = earlyStream != null ? earlyStream.downloaded() : 0;
-        lastAddonContiguousBytes = earlyStream != null ? earlyStream.contiguous() : 0;
-        lastAddonTorrentBytes = t.done;
-        lastAddonTaskStatus = t.status == null ? "" : t.status;
-        if (earlyStream == null) {
-            lastAddonStatus = "Arquivo nao associado a um unico torrent";
-            lastAddonError = "nao foi possivel identificar o torrent dono do arquivo; envio parcial bloqueado";
+        if (files.isEmpty()) {
+            dm.list();
+            lastAddonTaskStatus = task.status == null ? "" : task.status;
+            lastAddonTorrentBytes = task.done;
+            int attachedTrackers = engine.trackerCount(task);
+            lastAddonStatus = "Torrent recebido, mas os metadados não chegaram";
+            lastAddonError = "metadados não chegaram em " + timeoutMs + " ms"
+                + " (peers=" + task.peers + ", seeds=" + task.seeds
+                + ", trackers_attached=" + attachedTrackers
+                + ", trackers_requested=" + requestedTrackers.size()
+                + ", status=" + task.status
+                + (task.error == null || task.error.isEmpty() ? "" : ", task_error=" + task.error) + ")";
+            res.header("Retry-After", "2");
             res.error(503, lastAddonError);
             return;
         }
-        lastAddonFile = rel;
-        lastAddonMediaType = rel;
-        boolean convert = addonNeedsConversion(rel) && LiveRemux.available(ctx);
+
+        int index = -1;
+        if (want >= 0 && want < files.size()
+                && TorrentEngine.isVideo(files.get(want).optString("path", ""))) {
+            index = want;
+        }
+        if (index < 0) index = engine.pickBestFile(task);
+        if (index < 0 || index >= files.size()) {
+            lastAddonStatus = "Torrent recebido, mas nenhum vídeo foi encontrado";
+            lastAddonError = "nenhum vídeo encontrado no torrent";
+            res.error(404, lastAddonError);
+            return;
+        }
+
+        if (task.fromAddon) {
+            if (task.selected == null || task.selected.length != 1 || task.selected[0] != index) {
+                engine.setSelection(task, new int[]{index});
+            }
+            task.awaitingSelection = false;
+        }
+        engine.prioritizeFile(task, index, task.fromAddon || task.awaitingSelection);
+        dm.resume(task.id);
+        dm.save();
+
+        String relativePath = files.get(index).optString("path", "");
+        String fullPath = files.get(index).optString("fullPath", "");
+        if (fullPath.isEmpty()) fullPath = new File(task.dest, relativePath).getAbsolutePath();
+        if (task.name == null || task.name.trim().isEmpty()
+                || "magnet".equalsIgnoreCase(task.name)) {
+            String displayName = new File(relativePath).getName();
+            if (!displayName.isEmpty()) task.name = displayName;
+        }
+        dm.save();
+
+        File source = new File(fullPath);
+        // Use the exact selected torrent and metainfo index. Do not infer ownership by path.
+        DownloadManager.StreamRef stream = dm.streamRef(task, index);
+        lastAddonSourceExists = source.isFile();
+        lastAddonSourceLength = source.isFile() ? source.length() : 0;
+        lastAddonFileBytes = stream != null ? stream.downloaded() : 0;
+        lastAddonContiguousBytes = stream != null ? stream.contiguous() : 0;
+        lastAddonTorrentBytes = task.done;
+        lastAddonTaskStatus = task.status == null ? "" : task.status;
+        if (stream == null) {
+            lastAddonStatus = "Arquivo não associado com segurança ao torrent selecionado";
+            lastAddonError = "não foi possível criar referência exclusiva para "
+                + hash + " / arquivo " + index + "; transmissão bloqueada para evitar bytes de outro torrent";
+            res.error(503, lastAddonError);
+            return;
+        }
+
+        lastAddonFile = relativePath;
+        lastAddonMediaType = relativePath;
+        boolean convert = addonNeedsConversion(relativePath) && LiveRemux.available(ctx);
         lastAddonConversion = convert;
-        lastAddonStatus = convert ? "Convertendo arquivo com FFmpeg" : "Preparando envio direto do arquivo";
         if (convert) {
-            lastAddonStatus = "Preparando HLS segmentado com FFmpeg";
-            addonHlsRedirect(req, res, source, earlyStream);
+            lastAddonStatus = "Criando sessão HLS; aguardando peças contíguas do torrent";
+            addonHlsRedirect(req, res, source, stream);
         } else {
-            file(req, res, source, earlyStream);
+            long fileDeadline = System.currentTimeMillis() + 15_000L;
+            while (!source.isFile() && System.currentTimeMillis() < fileDeadline) {
+                try { Thread.sleep(150L); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (!source.isFile()) {
+                lastAddonStatus = "Arquivo ainda não foi criado pelo libtorrent";
+                lastAddonError = "arquivo selecionado ainda não existe no disco; torrent="
+                    + task.status + ", peers=" + task.peers + ", seeds=" + task.seeds;
+                res.header("Retry-After", "2");
+                res.error(503, lastAddonError);
+                return;
+            }
+            lastAddonStatus = "Enviando arquivo com espera por peças contíguas";
+            file(req, res, source, stream);
         }
     }
 
-    /**
-     * Serve addon MKV/AVI/TS through the existing segmented HLS engine. Unlike the
-     * continuous MP4 pipe, HLS writes completed MPEG-TS segments to disk; a player
-     * reconnect or a brief network pause cannot close FFmpeg's output pipe.
-     */
+    /** Creates a durable HLS session and immediately redirects to its stable playlist URL. */
     private void addonHlsRedirect(HttpServer.Request req, HttpServer.Response res,
                                   File source, DownloadManager.StreamRef ref) throws IOException {
         LiveHls.Session session;
         try {
-            session = LiveHls.start(ctx, source, ref);
+            session = LiveHls.startAsync(ctx, source, ref);
         } catch (Throwable e) {
-            lastAddonStatus = "Falha ao preparar HLS segmentado";
+            lastAddonStatus = "Falha ao iniciar HLS";
             lastAddonError = e.getMessage() == null ? e.toString() : e.getMessage();
-            res.error(503, "HLS indisponivel: " + lastAddonError);
+            res.error(503, "HLS indisponível: " + lastAddonError);
             return;
         }
+        lastAddonHlsSessionId = session.id;
+        lastAddonFileBytes = ref.downloaded();
+        lastAddonContiguousBytes = ref.contiguous();
+        lastAddonSourceExists = source.isFile();
+        lastAddonSourceLength = source.isFile() ? source.length() : 0;
         String token = getOrCreateStreamToken();
         String playlist = "/api/hls?session=" + encodeQuery(session.id)
             + "&file=index.m3u8&token=" + encodeQuery(token) + "&addon=1";
-        lastAddonStatus = "Sessao HLS iniciada; aguardando playlist e segmentos";
+        lastAddonStatus = "Sessão HLS iniciada; aguardando primeiro segmento";
         lastAddonError = "";
         res.header("Location", playlist);
         res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
         res.begin(302, "text/plain", 0);
-    }
-
-    /** Containers for which the browser/ExoPlayer needs the phone-side remux. */
-    private static boolean addonNeedsConversion(String name) {
-        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        return !(n.endsWith(".mp4") || n.endsWith(".m4v") || n.endsWith(".webm"));
     }
 
     /** Diagnostic used by the web setup page: can the phone reach the scraper? */

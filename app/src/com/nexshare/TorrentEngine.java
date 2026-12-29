@@ -307,7 +307,7 @@ public class TorrentEngine {
         return !f.exists();
     }
 
-    void refresh(Collection<DownloadManager.Task> tasks) {
+    synchronized void refresh(Collection<DownloadManager.Task> tasks) {
         checkSpace(tasks);
         for (DownloadManager.Task t : tasks) {
             if (!t.type.equals("torrent")) continue;
@@ -393,7 +393,7 @@ public class TorrentEngine {
     }
 
     /** Adds fallback tracker URLs to an existing addon torrent and nudges DHT discovery. */
-    public void ensureTrackers(DownloadManager.Task t, Collection<String> urls) {
+    public synchronized void ensureTrackers(DownloadManager.Task t, Collection<String> urls) {
         TorrentHandle h = handle(t);
         if (h == null || !h.isValid() || urls == null || urls.isEmpty()) return;
         try {
@@ -437,7 +437,7 @@ public class TorrentEngine {
      * button or a direct PC download), it also releases the metadata-only hold and selects
      * just that file. Merely previewing a file in the picker does not start a payload.
      */
-    public void prioritizeFile(DownloadManager.Task t, int fileIndex, boolean confirm) {
+    public synchronized void prioritizeFile(DownloadManager.Task t, int fileIndex, boolean confirm) {
         if (t == null) return;
         int oldPriority = t.priorityFile;
         boolean oldAwaiting = t.awaitingSelection;
@@ -472,7 +472,7 @@ public class TorrentEngine {
      * Chooses which files of the torrent to download.
      * null = everything, empty array = nothing, otherwise the 0-based file indices.
      */
-    public void setSelection(DownloadManager.Task t, int[] indices) {
+    public synchronized void setSelection(DownloadManager.Task t, int[] indices) {
         if (t == null) return;
         int[] oldSelection = t.selected == null ? null : t.selected.clone();
         boolean oldAwaiting = t.awaitingSelection;
@@ -521,7 +521,7 @@ public class TorrentEngine {
     }
 
     /** Applies the current selection + streaming file to libtorrent. Safe to call repeatedly. */
-    private void applyPriority(DownloadManager.Task t) {
+    private synchronized void applyPriority(DownloadManager.Task t) {
         if (t == null) return;
         TorrentHandle h = handle(t);
         if (h == null) return;
@@ -606,7 +606,7 @@ public class TorrentEngine {
      * Libtorrent's file-level priority applies equally to every piece in that file; assigning
      * piece priorities separately gives the start of the media a real advantage over its tail.
      */
-    private void prioritizeStreamingWindow(DownloadManager.Task t, TorrentHandle h) {
+    private synchronized void prioritizeStreamingWindow(DownloadManager.Task t, TorrentHandle h) {
         if (t == null || h == null || t.priorityFile < 0) return;
         try {
             TorrentInfo ti = h.torrentFile();
@@ -626,9 +626,11 @@ public class TorrentEngine {
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
 
-            // Twelve pieces provide a bounded startup/read-ahead window; it moves as
-            // contiguous data advances. No piece deadlines or sequential-range native calls.
-            int end = Math.min(last, frontier + 11);
+            // A larger read-ahead window gives 4K/high-bitrate sources room to buffer.
+            // The maintenance worker recalculates this frontier every 700 ms.
+            // Avoid setPieceDeadline/setSequentialRange: those native calls were unstable
+            // with the bundled libtorrent4j 2.1.0-39 build.
+            int end = Math.min(last, frontier + 31);
             for (int piece = frontier; piece <= end; piece++) {
                 if (!h.havePiece(piece) && h.piecePriority(piece) != Priority.TOP_PRIORITY) {
                     h.piecePriority(piece, Priority.TOP_PRIORITY);
@@ -743,7 +745,7 @@ public class TorrentEngine {
         if (h != null) pauseHandle(h);
     }
 
-    void resume(DownloadManager.Task t) throws IOException {
+    synchronized void resume(DownloadManager.Task t) throws IOException {
         TorrentHandle h = handle(t);
         if (h == null) throw new IOException("torrent not loaded");
         h.setFlags(TorrentFlags.AUTO_MANAGED);
@@ -756,7 +758,7 @@ public class TorrentEngine {
     }
 
     /** Re-enables a held torrent (metadata only) without downloading payload. */
-    void prepareMetadata(DownloadManager.Task t) {
+    synchronized void prepareMetadata(DownloadManager.Task t) {
         TorrentHandle h = handle(t);
         if (h == null || !h.isValid()) return;
         try {
@@ -777,7 +779,7 @@ public class TorrentEngine {
         if (t.hash != null) new File(torrentDir, t.hash + ".torrent").delete();
     }
 
-    void stop() {
+    synchronized void stop() {
         try {
             session.stop();
         } catch (Throwable ignored) { }

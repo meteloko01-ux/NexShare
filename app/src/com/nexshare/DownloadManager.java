@@ -22,6 +22,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /** Download Station: HTTP(S) downloads with pause/resume, plus BitTorrent via TorrentEngine. */
 public class DownloadManager {
@@ -29,28 +33,29 @@ public class DownloadManager {
     public static final int MAX_ACTIVE = 4;
 
     public static class Task {
-        public String id, type, url, name, dest, status, error, hash;
-        public long total = -1, done, speed, upSpeed, created;
-        public int peers, seeds;
+        public String id, type, url, name, dest, error, hash;
+        public volatile String status;
+        public volatile long total = -1, done, speed, upSpeed, created;
+        public volatile int peers, seeds;
         /** File index being streamed (Debrid); TorrentEngine.NO_STREAM when none. */
-        public int priorityFile = TorrentEngine.NO_STREAM;
-        public boolean prioApplied;
+        public volatile int priorityFile = TorrentEngine.NO_STREAM;
+        public volatile boolean prioApplied;
         /** Indices of the files to download; null = every file, empty = none. */
-        public int[] selected;
-        public boolean selectionApplied;
+        public volatile int[] selected;
+        public volatile boolean selectionApplied;
         /** True when the phone paused this torrent because the disk was almost full. */
-        public boolean spacePaused;
+        public volatile boolean spacePaused;
         /** True when the torrent was added by the Nuvio/Stremio addon (do not auto-offload it). */
-        public boolean fromAddon;
+        public volatile boolean fromAddon;
         /** Torrent Player session: never persisted, kept in an isolated folder and deleted on stop. */
-        public boolean ephemeral;
+        public volatile boolean ephemeral;
         /** True when this add reused an already-running task with the same info-hash. */
         public volatile boolean reused;
         /**
          * Held in metadata-only mode until the user (or the addon) chooses the files.
          * Nothing is downloaded while this is true and selected is still null.
          */
-        public boolean awaitingSelection;
+        public volatile boolean awaitingSelection;
         volatile boolean stop;
         Thread thread;
 
@@ -90,6 +95,8 @@ public class DownloadManager {
     private final Map<String, Task> tasks = new LinkedHashMap<>();
     private final File stateFile;
     private TorrentEngine torrents;
+    private ScheduledExecutorService torrentMaintenance;
+    private ScheduledFuture<?> torrentMaintenanceFuture;
 
     public static synchronized DownloadManager get(Context c) {
         if (instance == null) instance = new DownloadManager(c.getApplicationContext());
@@ -291,8 +298,18 @@ public class DownloadManager {
             return size;
         }
 
+        /** Complete means all bytes from offset zero are verified and readable. */
         public boolean complete() {
-            return size <= 0 || downloaded() >= size;
+            return size <= 0 || contiguous(true) >= size;
+        }
+
+        /** Stable identity for a torrent/file pair; a shared pathname is not sufficient. */
+        public String identityKey() {
+            return (task.hash == null ? task.id : task.hash) + ":" + task.id + ":" + index + ":" + size;
+        }
+
+        public String status() {
+            return task.status == null ? "" : task.status;
         }
     }
 
@@ -338,6 +355,31 @@ public class DownloadManager {
         return match;
     }
 
+    /**
+     * Builds a reference from the exact task and metainfo index selected by the addon.
+     * The shared destination path is not used to guess torrent ownership.
+     */
+    public synchronized StreamRef streamRef(Task task, int fileIndex) {
+        if (task == null || !"torrent".equals(task.type) || task.hash == null) return null;
+        TorrentEngine engine = torrentEngine();
+        if (engine == null) return null;
+        List<JSONObject> files = engine.listFiles(task);
+        if (fileIndex < 0 || fileIndex >= files.size()) return null;
+        JSONObject entry = files.get(fileIndex);
+        long size = entry.optLong("size", 0);
+        if (size <= 0) return null;
+        String fullPath = entry.optString("fullPath", "");
+        if (fullPath.isEmpty()) {
+            fullPath = new File(task.dest, entry.optString("path", "")).getAbsolutePath();
+        }
+        // Do not stream a path if another live torrent maps a different metainfo file to it.
+        for (Task other : new ArrayList<>(tasks.values())) {
+            if (other == task || !"torrent".equals(other.type) || other.dest == null) continue;
+            if (engine.indexOfFile(other, fullPath) >= 0) return null;
+        }
+        return new StreamRef(engine, task, fileIndex, size);
+    }
+
     public synchronized Task getTask(String id) {
         if (id == null) return null;
         return tasks.get(id);
@@ -365,6 +407,35 @@ public class DownloadManager {
             return torrents();
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * Refreshes torrent status and streaming priorities even when no UI endpoint is polled.
+     * Without this worker, the first high-priority piece window never advanced during playback.
+     */
+    private void ensureTorrentMaintenance() {
+        synchronized (this) {
+            if (torrentMaintenance == null || torrentMaintenance.isShutdown()) {
+                torrentMaintenance = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread thread = new Thread(r, "NexShare-torrent-maintenance");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+            }
+            if (torrentMaintenanceFuture == null || torrentMaintenanceFuture.isCancelled()
+                    || torrentMaintenanceFuture.isDone()) {
+                torrentMaintenanceFuture = torrentMaintenance.scheduleWithFixedDelay(() -> {
+                    TorrentEngine engine;
+                    List<Task> snapshot;
+                    synchronized (DownloadManager.this) {
+                        engine = torrents;
+                        if (engine == null) return;
+                        snapshot = new ArrayList<>(tasks.values());
+                    }
+                    try { engine.refresh(snapshot); } catch (Throwable ignored) { }
+                }, 300L, 700L, TimeUnit.MILLISECONDS);
+            }
         }
     }
 
@@ -464,26 +535,39 @@ public class DownloadManager {
 
     public void shutdown() {
         LiveHls.stopAll();
+        TorrentEngine oldEngine;
+        ScheduledExecutorService oldMaintenance;
         synchronized (this) {
             cleanupEphemeral();
             for (Task t : tasks.values()) t.stop = true;
             save();
+            oldEngine = torrents;
+            torrents = null;
+            if (torrentMaintenanceFuture != null) {
+                torrentMaintenanceFuture.cancel(true);
+                torrentMaintenanceFuture = null;
+            }
+            oldMaintenance = torrentMaintenance;
+            torrentMaintenance = null;
         }
-        if (torrents != null) torrents.stop();
+        if (oldMaintenance != null) oldMaintenance.shutdownNow();
+        if (oldEngine != null) oldEngine.stop();
         cleanupPlayerFiles();
     }
 
     // ---------- internals ----------
 
-    private TorrentEngine torrents() throws IOException {
+    private synchronized TorrentEngine torrents() throws IOException {
         if (torrents == null) {
             try {
                 torrents = new TorrentEngine(ctx);
-                torrents.restore(tasks.values());
+                torrents.restore(new ArrayList<>(tasks.values()));
             } catch (Throwable e) {
+                torrents = null;
                 throw new IOException("BitTorrent unavailable: " + e.getMessage());
             }
         }
+        ensureTorrentMaintenance();
         return torrents;
     }
 
