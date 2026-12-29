@@ -148,17 +148,25 @@ phone through a loopback URL, the Debrid Hub now substitutes the phone's LAN IP 
 generates the local manifest URL. Use that LAN URL while both devices are on the same Wi-Fi;
 use the public HTTPS tunnel URL only when the TV is outside the home network.
 
-How it works: the addon asks [Torrentio](https://torrentio.strem.fun) for torrents (no debrid key
-needed) and turns every result into a link to `…/addon/<key>/play?h=<hash>&i=<file>`. Nothing is
-downloaded while you browse — the torrent is added in **metadata-only mode** when you tap a
-stream, then the exact file (`fileIdx` from Torrentio, or the biggest video) is selected and
-served to the player with full `Range` support (seeking works while it downloads). Until then
-every file is held at `IGNORE`; only the torrent metadata is fetched. Torrents created by the
-addon are flagged and skipped by the desktop app's auto-offload, so the file never disappears
-mid-movie. `/addon/<key>/error` answers JSON (not 404) when a player probes it after a failure,
-the manifest/stream endpoints send CORS headers, and the web UI is `noindex`, so search engines
-do not list the tunnel. The **Testar addon** button (`/api/addon/test`) checks whether the
-phone can reach Torrentio.
+How it works: NexShare queries only the scraper URL explicitly configured in
+**Configurar Addon Nuvio** (for example, the CineBiel manifest); it does not silently switch
+to another provider. Each result becomes a link to
+`…/addon/<key>/play?h=<hash>&i=<file>`. When Nuvio checks a candidate URL, its 2.0.8
+resolver sends `GET Range: bytes=0-63`. NexShare answers that small preflight immediately,
+without creating a torrent, starting FFmpeg or opening an HLS session. Only the real player
+request creates/reuses the torrent, fetches metadata, chooses the requested video (or the
+best video when no valid index was supplied), and starts playback. New addon-only torrents
+are metadata-only before libtorrent registers them and use isolated temporary storage. Active
+player requests renew a two-minute lease; abandoned addon playback tasks are stopped and
+cleaned up after HLS/FFmpeg has exited. Existing user downloads and the manual
+`/addon/<key>/files` picker flow are not auto-deleted. The HLS path feeds FFmpeg only bytes
+verified contiguous from the start of the selected file; total torrent progress can therefore
+be higher than the amount immediately playable. `/addon/<key>/error` answers JSON (not 404)
+when a player probes it after a failure, the manifest/stream endpoints send CORS headers,
+and the web UI is `noindex`, so search engines do not list the tunnel. The **Testar addon**
+button (`/api/addon/test`) checks whether the phone can reach the configured scraper. See
+[the stream lifecycle notes](docs/nuvio-stream-lifecycle.md) for the Nuvio probe contract,
+cleanup rules and diagnostic meanings.
 
 ## Desktop app (Windows): NexShare Debrid
 
