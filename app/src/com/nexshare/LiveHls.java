@@ -32,7 +32,7 @@ public final class LiveHls {
     private static final long IDLE_MS = 5 * 60_000L;
     private static final long SOURCE_WAIT_MS = 120_000L;
     /** Limit how much addon HLS video FFmpeg can generate beyond what the TV consumed. */
-    public static final long ADDON_AHEAD_LIMIT_BYTES = 64L * 1024L * 1024L;
+    public static final long DEFAULT_ADDON_AHEAD_LIMIT_BYTES = 128L * 1024L * 1024L;
     private static final int TARGET_DURATION = 6;
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
     private static final AtomicInteger STARTING = new AtomicInteger();
@@ -50,6 +50,8 @@ public final class LiveHls {
         public final Process process;
         public final File source;
         public final DownloadManager.StreamRef ref;
+        /** Disk-backed HLS lead limit captured when this session starts. */
+        public final long aheadLimitBytes;
         public volatile long lastAccess = System.currentTimeMillis();
         public volatile boolean closed;
         public volatile Thread feeder;
@@ -61,7 +63,7 @@ public final class LiveHls {
         private final StringBuilder tail = new StringBuilder();
 
         Session(String id, String key, File dir, File source, Process process,
-                DownloadManager.StreamRef ref) {
+                DownloadManager.StreamRef ref, long aheadLimitBytes) {
             this.id = id;
             this.key = key;
             this.dir = dir;
@@ -69,6 +71,7 @@ public final class LiveHls {
             this.playlist = new File(dir, "index.m3u8");
             this.process = process;
             this.ref = ref;
+            this.aheadLimitBytes = Math.max(64L * 1024L * 1024L, aheadLimitBytes);
         }
 
         public void touch() { lastAccess = System.currentTimeMillis(); }
@@ -121,6 +124,10 @@ public final class LiveHls {
         if (root == null) {
             root = new File(ctx.getCacheDir(), "hls");
             root.mkdirs();
+            // HLS sessions are process-local and are never restored. Any directories
+            // present when a new process starts are crash leftovers, not live sessions.
+            File[] abandoned = root.listFiles();
+            if (abandoned != null) for (File stale : abandoned) deleteTree(stale);
         }
         if (cleaner != null && cleaner.isAlive()) return;
         cleaner = new Thread(() -> {
@@ -129,7 +136,19 @@ public final class LiveHls {
                     Thread.sleep(20_000L);
                     long now = System.currentTimeMillis();
                     for (Session session : new ArrayList<>(SESSIONS.values())) {
-                        if (session.closed || now - session.lastAccess > IDLE_MS) stop(session.id);
+                        if (session.closed) {
+                            stop(session.id);
+                        } else if (session.ref != null && session.ref.isAddonEphemeral()) {
+                            // Respect the user-configured addon cleanup policy. Disabling it
+                            // keeps an idle addon torrent until manual cleanup or app shutdown.
+                            long addonIdleMs = Settings.addonCleanupIdleSeconds(ctx) * 1000L;
+                            if (Settings.addonAutoCleanupEnabled(ctx)
+                                    && addonIdleMs > 0 && now - session.lastAccess > addonIdleMs) {
+                                stop(session.id);
+                            }
+                        } else if (now - session.lastAccess > IDLE_MS) {
+                            stop(session.id);
+                        }
                     }
                     File[] old = root == null ? null : root.listFiles();
                     if (old != null) for (File dir : old) {
@@ -231,7 +250,8 @@ public final class LiveHls {
                     throw new IOException("ffmpeg não iniciou: " + e.getMessage(), e);
                 }
 
-                Session session = new Session(id, key, dir, source, process, ref);
+                long aheadLimitBytes = Settings.addonHlsAheadLimitMiB(ctx) * 1024L * 1024L;
+                Session session = new Session(id, key, dir, source, process, ref, aheadLimitBytes);
                 SESSIONS.put(id, session);
                 Thread err = new Thread(() -> drain(session, process.getErrorStream()),
                     "nexshare-hls-err");
@@ -462,9 +482,9 @@ public final class LiveHls {
                         aheadCached = session.aheadBytes();
                         nextAheadCheck = now + 150L;
                     }
-                    if (aheadCached >= ADDON_AHEAD_LIMIT_BYTES) {
+                    if (aheadCached >= session.aheadLimitBytes) {
                         session.state = "FFmpeg aguardando a TV consumir HLS ("
-                            + aheadCached + "/" + ADDON_AHEAD_LIMIT_BYTES + " bytes)";
+                            + aheadCached + "/" + session.aheadLimitBytes + " bytes)";
                         try { Thread.sleep(120L); }
                         catch (InterruptedException e) {
                             Thread.currentThread().interrupt();

@@ -3974,6 +3974,25 @@ function DebridHub(body, win) {
       el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Tempo máximo para buscar metadados do torrent antes de permitir escolher o arquivo.' })
     ),
     el('hr', { style: { margin: '16px 0' } }),
+    el('h4', { style: { margin: '0 0 6px' }, text: 'Limpeza automática e buffer de reprodução' }),
+    el('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', margin: '8px 0', cursor: 'pointer' } },
+      el('input', { id: 'addonAutoCleanup', type: 'checkbox', checked: true, style: { width: '16px', height: '16px', margin: 0, flex: 'none' } }),
+      el('span', { text: 'Apagar automaticamente os torrents temporários do addon quando a TV parar de fazer pedidos' })),
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Considerar reprodução encerrada após:' }),
+      el('select', { id: 'addonCleanupIdleSeconds', value: 60, style: { padding: '7px 9px', border: '1px solid #cbd5e1', borderRadius: '6px' } },
+        ...[[15,'15 segundos'],[30,'30 segundos'],[60,'1 minuto'],[120,'2 minutos'],[300,'5 minutos']].map(([v,l]) => el('option', { value: v, text: l }))),
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Uma pausa maior que esse tempo também será tratada como encerramento.' })),
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Buffer HLS à frente da TV:' }),
+      el('select', { id: 'addonHlsAheadMiB', value: 128, style: { padding: '7px 9px', border: '1px solid #cbd5e1', borderRadius: '6px' } },
+        ...[[64,'64 MiB'],[96,'96 MiB'],[128,'128 MiB'],[192,'192 MiB'],[256,'256 MiB']].map(([v,l]) => el('option', { value: v, text: l }))),
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Maior buffer pode suavizar o começo, usando mais espaço temporário em disco.' })),
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
+      el('button', { class: 'btn primary', onclick: () => saveAddonSetting('cleanup') }, icon('download'), ' Salvar limpeza e buffer'),
+      el('button', { class: 'btn danger', onclick: cleanupAddonNow }, icon('trash'), ' Apagar temporários do addon agora')),
+    el('p', { class: 'dim', style: { fontSize: '12px', margin: '4px 0 0' }, text: 'O Nuvio 2.0.8 não informa ao addon um evento confiável de “100% assistido”. A limpeza usa a ausência de pedidos HLS da TV como sinal. O botão manual remove apenas torrents temporários do addon Nuvio; downloads normais e arquivos pessoais não são tocados.' }),
+    el('hr', { style: { margin: '16px 0' } }),
     el('h4', { style: { margin: '0 0 6px' }, text: 'Saúde do Addon' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
       el('button', { class: 'btn', onclick: checkAddonHealth }, icon('info'), ' Verificar saúde'),
@@ -4013,6 +4032,9 @@ function DebridHub(body, win) {
       if (r.cacheMinutes != null) $('#addonCacheMinutes').value = r.cacheMinutes;
       if (r.maxStreams != null) $('#addonMaxStreams').value = r.maxStreams;
       if (r.metadataTimeoutMs != null) $('#addonMetadataTimeout').value = r.metadataTimeoutMs;
+      if ($('#addonAutoCleanup')) $('#addonAutoCleanup').checked = r.autoCleanup !== false;
+      if (r.cleanupIdleSeconds != null) $('#addonCleanupIdleSeconds').value = String(r.cleanupIdleSeconds);
+      if (r.hlsAheadMiB != null) $('#addonHlsAheadMiB').value = String(r.hlsAheadMiB);
     } catch { /* ignore */ }
   }
 
@@ -4023,6 +4045,11 @@ function DebridHub(body, win) {
       else if (which === 'cacheMinutes') body.cacheMinutes = parseInt($('#addonCacheMinutes').value) || 0;
       else if (which === 'maxStreams') body.maxStreams = parseInt($('#addonMaxStreams').value) || 30;
       else if (which === 'metadataTimeout') body.metadataTimeoutMs = parseInt($('#addonMetadataTimeout').value) || 7000;
+      else if (which === 'cleanup') {
+        body.autoCleanup = !!$('#addonAutoCleanup').checked;
+        body.cleanupIdleSeconds = parseInt($('#addonCleanupIdleSeconds').value) || 60;
+        body.hlsAheadMiB = parseInt($('#addonHlsAheadMiB').value) || 128;
+      }
       await api('addon/settings', null, { method: 'POST', body: JSON.stringify(body) });
       toast('Configuração salva');
       loadAddonSettings();
@@ -4053,6 +4080,8 @@ function DebridHub(body, win) {
         `Cache: ${r.cacheMinutes || 0} min\n` +
         `Max streams: ${r.maxStreams || 30}\n` +
         `Timeout: ${r.metadataTimeoutMs || 7000} ms\n` +
+        `Limpeza automática: ${r.autoCleanup ? 'ativada' : 'desativada'} · ${r.cleanupIdleSeconds || 60} s\n` +
+        `Buffer HLS: ${r.hlsAheadMiB || 128} MiB\n` +
         `Manifest: ${r.manifestPath || '?'}`;
     } catch (e) {
       out.style.color = '#b91c1c';
@@ -4067,6 +4096,15 @@ function DebridHub(body, win) {
       checkAddonHealth();
       refreshAddonActivity();
     } catch (e) { toast('Falha: ' + e.message); }
+  }
+
+  async function cleanupAddonNow() {
+    if (!confirm('Apagar agora todos os torrents temporários criados pelo addon Nuvio? Qualquer reprodução do addon que estiver ativa será interrompida. Downloads normais e arquivos pessoais serão preservados.')) return;
+    try {
+      const r = await api('addon/cleanup', null, { method: 'POST' });
+      toast((r.removed || 0) + ' sessão(ões) temporária(s) removida(s)');
+      refreshAddonActivity();
+    } catch (e) { toast('Falha na limpeza: ' + e.message); }
   }
 
   async function copyAddonMonitor() {
@@ -4118,6 +4156,8 @@ function DebridHub(body, win) {
       lines.push('Conexoes de reproducao abertas no NexShare: ' + (r.activeStreams || 0));
       lines.push('Dados enviados pelos streams do addon (acumulado): ' + fmtSize(r.bytesSentTotal || 0));
       lines.push('Dados enviados nesta tentativa: ' + fmtSize(r.bytesSentThisRequest || 0));
+      lines.push('Buffer HLS à frente da TV: ' + fmtSize(r.ffmpegAheadBytes || 0) + ' / ' + fmtSize(r.ffmpegAheadLimitBytes || 0));
+      lines.push('Limpeza automática: ' + (r.autoCleanup ? 'ativada' : 'desativada') + (r.autoCleanup ? ' · sem pedidos por ' + (r.cleanupIdleSeconds || 60) + ' s' : ''));
       if (r.hlsSession) {
         lines.push('Sessao HLS: ' + r.hlsSession);
         lines.push('Processo FFmpeg ativo: ' + (r.hlsProcessAlive ? 'sim' : 'nao'));

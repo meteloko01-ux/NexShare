@@ -310,6 +310,7 @@ public class WebApi implements HttpServer.Handler {
             case "/api/addon/test": addonTest(req, res); break;
             case "/api/addon/settings": addonSettings(req, res); break;
             case "/api/addon/clear-cache": addonClearCache(req, res); break;
+            case "/api/addon/cleanup": addonCleanup(req, res); break;
             case "/api/webdav/health": webdavHealth(res); break;
             case "/api/tunnel/test-token": tunnelTestToken(req, res); break;
             case "/api/debrid/rotatekey": debridRotateKey(res); break;
@@ -3715,6 +3716,9 @@ public class WebApi implements HttpServer.Handler {
         put(o, "cacheMinutes", Settings.addonCacheMinutes(ctx));
         put(o, "maxStreams", Settings.addonMaxStreams(ctx));
         put(o, "metadataTimeoutMs", Settings.addonMetadataTimeoutMs(ctx));
+        put(o, "autoCleanup", Settings.addonAutoCleanupEnabled(ctx));
+        put(o, "cleanupIdleSeconds", Settings.addonCleanupIdleSeconds(ctx));
+        put(o, "hlsAheadMiB", Settings.addonHlsAheadLimitMiB(ctx));
         put(o, "manifestPath", "/addon/" + Settings.apiKey(ctx) + "/manifest.json");
         boolean test = isOn(req, null, "test");
         boolean ok = true;
@@ -3752,6 +3756,9 @@ public class WebApi implements HttpServer.Handler {
         put(out, "probeRequests", addonProbeRequests.get());
         put(out, "lastProbeAt", lastAddonProbeAt);
         put(out, "bytesSentTotal", addonBytesSentTotal.get());
+        put(out, "autoCleanup", Settings.addonAutoCleanupEnabled(ctx));
+        put(out, "cleanupIdleSeconds", Settings.addonCleanupIdleSeconds(ctx));
+        put(out, "hlsAheadMiB", Settings.addonHlsAheadLimitMiB(ctx));
         put(out, "bytesSentThisRequest", hls != null
             ? hls.httpBytesSent() : addonBytesSentThisRequest.get());
         put(out, "lastRequestAt", lastAddonRequestAt);
@@ -3796,7 +3803,7 @@ public class WebApi implements HttpServer.Handler {
         }
         if (hls != null) {
             put(out, "ffmpegAheadBytes", hls.aheadBytes());
-            put(out, "ffmpegAheadLimitBytes", LiveHls.ADDON_AHEAD_LIMIT_BYTES);
+            put(out, "ffmpegAheadLimitBytes", hls.aheadLimitBytes);
             put(out, "ffmpegState", hls.state);
             put(out, "ffmpegError", hls.errorTail());
             put(out, "ffmpegInputBytes", hls.inputBytes());
@@ -3808,7 +3815,7 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsProcessAlive", hls.processAlive());
         } else {
             put(out, "ffmpegAheadBytes", 0);
-            put(out, "ffmpegAheadLimitBytes", LiveHls.ADDON_AHEAD_LIMIT_BYTES);
+            put(out, "ffmpegAheadLimitBytes", Settings.addonHlsAheadLimitMiB(ctx) * 1024L * 1024L);
             put(out, "ffmpegState", LiveRemux.lastState());
             put(out, "ffmpegError", LiveRemux.lastError());
             put(out, "ffmpegInputBytes", LiveRemux.lastInputBytes());
@@ -3861,9 +3868,31 @@ public class WebApi implements HttpServer.Handler {
             int ms = body.optInt("metadataTimeoutMs", 20000);
             Settings.setAddonMetadataTimeoutMs(ctx, ms);
         }
+        if (body.has("autoCleanup")) {
+            Settings.setAddonAutoCleanupEnabled(ctx, body.optBoolean("autoCleanup", true));
+        }
+        if (body.has("cleanupIdleSeconds")) {
+            Settings.setAddonCleanupIdleSeconds(ctx, body.optInt("cleanupIdleSeconds", 60));
+        }
+        if (body.has("hlsAheadMiB")) {
+            Settings.setAddonHlsAheadLimitMiB(ctx, body.optInt("hlsAheadMiB", 128));
+        }
         // Clear cache on settings change
         scraperCache.clear();
         res.json(200, "{\"ok\":true}");
+    }
+
+    /** Removes only temporary torrents created through the Nuvio addon. */
+    private void addonCleanup(HttpServer.Request req, HttpServer.Response res) throws IOException {
+        if (!"POST".equals(req.method)) {
+            res.error(405, "method not allowed");
+            return;
+        }
+        int removed = DownloadManager.get(ctx).cleanupAddonEphemeralNow();
+        JSONObject out = new JSONObject();
+        put(out, "ok", true);
+        put(out, "removed", removed);
+        res.json(200, out.toString());
     }
 
     /** Clears the scraper cache. */

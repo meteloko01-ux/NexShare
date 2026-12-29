@@ -382,4 +382,36 @@ public final class Settings {
         if (ms > 120000) ms = 120000;
         prefs(c).edit().putInt("addonMetadataTimeoutMs", ms).apply();
     }
+
+
+    /** Automatic deletion of addon-owned temporary torrent sessions after player inactivity. */
+    public static boolean addonAutoCleanupEnabled(Context c) {
+        return prefs(c).getBoolean("addonAutoCleanup", true);
+    }
+
+    public static void setAddonAutoCleanupEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("addonAutoCleanup", enabled).apply();
+    }
+
+    /** Seconds without HLS/player HTTP requests before an addon torrent is considered abandoned. */
+    public static int addonCleanupIdleSeconds(Context c) {
+        return prefs(c).getInt("addonCleanupIdleSeconds", 60);
+    }
+
+    public static void setAddonCleanupIdleSeconds(Context c, int seconds) {
+        if (seconds < 10) seconds = 10;
+        if (seconds > 1800) seconds = 1800;
+        prefs(c).edit().putInt("addonCleanupIdleSeconds", seconds).apply();
+    }
+
+    /** HLS data allowed ahead of TV consumption; stored on disk, not a RAM buffer. */
+    public static int addonHlsAheadLimitMiB(Context c) {
+        return prefs(c).getInt("addonHlsAheadLimitMiB", 128);
+    }
+
+    public static void setAddonHlsAheadLimitMiB(Context c, int mib) {
+        if (mib < 64) mib = 64;
+        if (mib > 256) mib = 256;
+        prefs(c).edit().putInt("addonHlsAheadLimitMiB", mib).apply();
+    }
 }

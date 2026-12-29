@@ -74,3 +74,12 @@ isolated test APK, checks its package identity and verifies its signature.
 That validates compilation and packaging, not playback on a physical LG TV.
 A TV playback check on the target webOS model is still required to confirm
 that its native player decodes and renders the first frame.
+
+
+## v1.10.51 — Playback buffer and addon cleanup
+
+- Nuvio addon playback now has a configurable disk-backed HLS lead limit (64–256 MiB, default 128 MiB). This is separate from the BitTorrent piece window and the HLS ahead value is reported by the activity monitor.
+- The addon cleanup policy is configurable: automatic cleanup can be enabled/disabled and the inactivity window can be set from 10 seconds to 30 minutes (default 60 seconds). HLS playlist and segment requests refresh the activity lease; after the configured idle window, FFmpeg/HLS is stopped before the isolated addon torrent directory is deleted.
+- The manual cleanup action removes only tasks marked fromAddon and ephemeral. It does not remove regular Download Station tasks, user-created Torrent Player sessions, or files in Download/NexShare.
+- HLS session folders left behind by a process crash are removed when the next process creates its first HLS session; active HLS sessions are process-local and are not resumed after a restart.
+- The Nuvio 2.0.8 addon protocol does not expose a reliable playback-ended/100%-watched callback. Automatic cleanup therefore uses inactivity (no further HLS/player HTTP requests) as its completion signal. A long pause exceeding the configured window is indistinguishable from ending playback and can trigger deletion.

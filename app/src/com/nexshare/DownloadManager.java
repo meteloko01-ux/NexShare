@@ -530,18 +530,21 @@ public class DownloadManager {
     }
 
     /**
-     * Expire only addon-owned ephemeral playback tasks after two minutes without
-     * a real player request. Stop dependent HLS/FFmpeg before deleting their files.
+     * Expire only addon-owned ephemeral playback tasks after the configured period
+     * without a real player request. Stop dependent HLS/FFmpeg before deleting their files.
      * Persistent downloads and the explicit file-picker flow are excluded.
      */
     private void cleanupExpiredAddonStreams(List<Task> snapshot) {
+        if (!Settings.addonAutoCleanupEnabled(ctx)) return;
+        long idleMs = Settings.addonCleanupIdleSeconds(ctx) * 1000L;
+        if (idleMs <= 0) return;
         long now = System.currentTimeMillis();
         List<String> expired = new ArrayList<>();
         synchronized (this) {
             for (Task task : snapshot) {
                 if (task == null || tasks.get(task.id) != task) continue;
                 if (!task.fromAddon || !task.ephemeral || task.addonLastAccess <= 0) continue;
-                if (now - task.addonLastAccess >= 120_000L) expired.add(task.id);
+                if (now - task.addonLastAccess >= idleMs) expired.add(task.id);
             }
         }
         for (String id : expired) {
@@ -555,7 +558,7 @@ public class DownloadManager {
                 }
                 boolean stillExpired = task != null && task.fromAddon && task.ephemeral
                     && task.addonLastAccess > 0
-                    && System.currentTimeMillis() - task.addonLastAccess >= 120_000L;
+                    && System.currentTimeMillis() - task.addonLastAccess >= idleMs;
                 if (stillExpired && !LiveHls.hasSessionForTask(id)) remove(id, true);
             }
         }
@@ -620,6 +623,33 @@ public class DownloadManager {
             save();
         }
         if (t.ephemeral && deleteFiles) deleteTreeAsync(new File(t.dest));
+    }
+
+    /**
+     * Immediately removes only Nuvio/addon-owned ephemeral torrents.
+     * Regular downloads and user-created Torrent Player sessions are never selected.
+     */
+    public int cleanupAddonEphemeralNow() {
+        List<String> ids = new ArrayList<>();
+        synchronized (this) {
+            for (Task task : tasks.values()) {
+                if (task != null && task.fromAddon && task.ephemeral) ids.add(task.id);
+            }
+        }
+        int removed = 0;
+        for (String id : ids) {
+            // FFmpeg must stop before the isolated session directory is recursively deleted.
+            LiveHls.stopForTask(id);
+            // Never delete the source directory if FFmpeg could not be stopped.
+            if (LiveHls.hasSessionForTask(id)) continue;
+            synchronized (this) {
+                Task task = tasks.get(id);
+                if (task != null && task.fromAddon && task.ephemeral) remove(id, true);
+                removed++;
+            }
+        }
+        synchronized (this) { cleanupOrphanTorrentMetadata(); }
+        return removed;
     }
 
     /** Removes every Torrent Player task (and its partial files) without touching downloads. */
