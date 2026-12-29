@@ -3516,6 +3516,14 @@ public class WebApi implements HttpServer.Handler {
             res.error(503, "torrent engine unavailable");
             return;
         }
+        // A newly-added magnet is held in metadata-only mode. Explicitly make its
+        // native handle auto-managed and resumed before waiting for the file list.
+        if (t.fromAddon && t.selected == null && te.listFiles(t).isEmpty()) {
+            t.awaitingSelection = true;
+            t.status = "metadata";
+            te.prepareMetadata(t);
+            dm.save();
+        }
         int timeoutMs = Settings.addonMetadataTimeoutMs(ctx);
         long deadline = System.currentTimeMillis() + timeoutMs;
         List<JSONObject> files = te.listFiles(t);
@@ -3754,7 +3762,9 @@ public class WebApi implements HttpServer.Handler {
                 lastAddonStatus = "NexShare enviou " + sent + " bytes de video nesta requisicao";
                 lastAddonError = "";
             } else {
-                lastAddonStatus = "Pedido chegou ao NexShare, mas 0 bytes de video foram enviados";
+                if (!"Torrent recebido, mas os metadados nao chegaram".equals(lastAddonStatus)) {
+                    lastAddonStatus = "Pedido chegou ao NexShare, mas 0 bytes de video foram enviados";
+                }
                 if (lastAddonError.isEmpty()) {
                     lastAddonError = lastAddonConversion
                         ? ("FFmpeg: " + LiveRemux.lastState() + (LiveRemux.lastError().isEmpty() ? "" : " — " + LiveRemux.lastError()))
@@ -3804,23 +3814,51 @@ public class WebApi implements HttpServer.Handler {
             res.error(503, "torrent engine unavailable");
             return;
         }
+        // This direct playback route used to wait on listFiles() without ever resuming
+        // the metadata-only handle. Ensure libtorrent is actively searching the swarm.
+        if (t.fromAddon && t.selected == null && te.listFiles(t).isEmpty()) {
+            t.awaitingSelection = true;
+            t.status = "metadata";
+            te.prepareMetadata(t);
+            dm.save();
+        }
         lastAddonTaskStatus = t.status == null ? "" : t.status;
         lastAddonTorrentBytes = t.done;
-        // The player is already connected here, so give the swarm more time than the old
-        // addon-resolution timeout. This is visible as a loading spinner in Nuvio, not as an
-        // instant "playback error".
         lastAddonStatus = "Buscando metadados do torrent no swarm";
-        int timeoutMs = Math.max(15_000, Settings.addonMetadataTimeoutMs(ctx));
+        // Nuvio's media request timeout is about 8 seconds. Do not hold its HTTP
+        // connection open for 15+ seconds; fail just before the client abandons it.
+        int timeoutMs = Math.min(7_000, Math.max(5_000, Settings.addonMetadataTimeoutMs(ctx)));
         long deadline = System.currentTimeMillis() + timeoutMs;
+        long nextRefresh = 0;
         List<JSONObject> files = te.listFiles(t);
         while (files.isEmpty() && System.currentTimeMillis() < deadline) {
+            long now = System.currentTimeMillis();
+            if (now >= nextRefresh) {
+                dm.list(); // refresh peer/seed/status telemetry while metadata is pending
+                lastAddonTaskStatus = t.status == null ? "" : t.status;
+                lastAddonTorrentBytes = t.done;
+                nextRefresh = now + 1000;
+            }
             try { Thread.sleep(250); } catch (InterruptedException e) { break; }
             files = te.listFiles(t);
         }
         if (files.isEmpty()) {
+            dm.list();
+            lastAddonTaskStatus = t.status == null ? "" : t.status;
+            lastAddonTorrentBytes = t.done;
+            java.util.Set<String> trackers = new java.util.LinkedHashSet<>();
+            for (String raw : req.params("tr")) {
+                if (raw == null) continue;
+                for (String tracker : raw.split("\\|")) {
+                    tracker = tracker.trim();
+                    if (!tracker.isEmpty()) trackers.add(tracker);
+                }
+            }
             lastAddonStatus = "Torrent recebido, mas os metadados nao chegaram";
-            lastAddonError = "metadados ainda nao chegaram - tente outro stream";
-            res.error(503, "metadados ainda nao chegaram - tente outro stream");
+            lastAddonError = "metadados nao chegaram em " + timeoutMs + " ms"
+                + " (peers=" + t.peers + ", seeds=" + t.seeds
+                + ", trackers=" + trackers.size() + ", status=" + t.status + ")";
+            res.error(503, lastAddonError);
             return;
         }
         int idx = -1;
