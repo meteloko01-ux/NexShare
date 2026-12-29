@@ -41,11 +41,17 @@ jobs:
 
           $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'app/AndroidManifest.xml'
           $manifest = [System.IO.File]::ReadAllText($manifestPath)
+          $oldPackage = 'package="com.nexshare"'
+          $newPackage = 'package="com.nexshare.securitytest"'
           $oldLabel = 'android:label="NexShare"'
           $newLabel = 'android:label="NexShare Security Test"'
+          if (-not $manifest.Contains($oldPackage)) {
+            throw 'Could not locate the original manifest package ID.'
+          }
           if (-not $manifest.Contains($oldLabel)) {
             throw 'Could not locate the application label in AndroidManifest.xml.'
           }
+          $manifest = $manifest.Replace($oldPackage, $newPackage)
           $manifest = $manifest.Replace($oldLabel, $newLabel)
           [System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
 
@@ -68,9 +74,9 @@ jobs:
             throw "Expected APK not found: $apk"
           }
           $aapt = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/aapt.exe'
-          & $aapt dump badging $apk | Select-String "package: name=|application-label:"
-          if ($LASTEXITCODE -ne 0) { throw 'aapt package inspection failed.' }
           $badging = & $aapt dump badging $apk
+          if ($LASTEXITCODE -ne 0) { throw 'aapt package inspection failed.' }
+          $badging | Select-String "package: name=|application-label:"
           if ($badging -notmatch "package: name='com\.nexshare\.securitytest'") {
             throw 'APK does not have the isolated test package ID.'
           }
