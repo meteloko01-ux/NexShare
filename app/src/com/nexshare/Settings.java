@@ -302,6 +302,16 @@ public final class Settings {
         prefs(c).edit().putBoolean("autoUpdate", on).apply();
     }
 
+    /** UI language preference. New installations default to Brazilian Portuguese. */
+    public static String uiLanguage(Context c) {
+        return prefs(c).getString("uiLanguage", "pt-BR");
+    }
+
+    public static void setUiLanguage(Context c, String language) {
+        if (!"en".equals(language)) language = "pt-BR";
+        prefs(c).edit().putString("uiLanguage", language).apply();
+    }
+
     public static String serverName(Context c) {
         return prefs(c).getString("name", "NexShare-" + Build.MODEL.replace(' ', '-'));
     }
