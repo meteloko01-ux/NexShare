@@ -307,21 +307,30 @@ public class DownloadManager {
             if (tasks.isEmpty()) return null;
             snapshot = new ArrayList<>(tasks.values());
         }
-        String path = file.getAbsolutePath();
-        Task owner = null;
-        for (Task t : snapshot) {
-            if (!"torrent".equals(t.type) || t.dest == null) continue;
-            String base = new File(t.dest).getAbsolutePath();
-            if (path.equals(base) || path.startsWith(base + File.separator)) { owner = t; break; }
-        }
-        if (owner == null) return null;
         TorrentEngine te = torrentEngine();
         if (te == null) return null;
-        int idx = te.indexOfFile(owner, path);
-        if (idx < 0) return null;
-        List<JSONObject> files = te.listFiles(owner);
-        long size = idx < files.size() ? files.get(idx).optLong("size", 0) : 0;
-        return new StreamRef(te, owner, idx, size);
+
+        String path = file.getAbsolutePath();
+        // Multiple torrents commonly share the same destination directory. The directory
+        // identifies only a candidate: it does NOT identify the torrent that owns this file.
+        // Check the exact relative file path against every candidate instead of stopping at
+        // the first task with the same destination, or we may stream another task's sparse/
+        // partially-written file and feed invalid bytes to FFmpeg.
+        for (Task candidate : snapshot) {
+            if (!"torrent".equals(candidate.type) || candidate.dest == null) continue;
+            String base = new File(candidate.dest).getAbsolutePath();
+            if (!(path.equals(base) || path.startsWith(base + File.separator))) continue;
+
+            int idx = te.indexOfFile(candidate, path);
+            if (idx < 0) continue;
+
+            List<JSONObject> files = te.listFiles(candidate);
+            if (idx >= files.size()) continue;
+            long size = files.get(idx).optLong("size", 0);
+            if (size <= 0) continue;
+            return new StreamRef(te, candidate, idx, size);
+        }
+        return null;
     }
 
     public synchronized Task getTask(String id) {
