@@ -43,6 +43,54 @@ public final class LiveRemux {
 
     private LiveRemux() { }
 
+    private static volatile Boolean eac3DecoderAvailable;
+
+    /**
+     * Checks the bundled FFmpeg decoder list once. Minimal builds may be able to
+     * demux and copy E-AC-3 but not decode it for AAC transcoding.
+     */
+    public static boolean hasEac3Decoder(Context ctx) {
+        Boolean cached = eac3DecoderAvailable;
+        if (cached != null) return cached.booleanValue();
+        synchronized (LiveRemux.class) {
+            cached = eac3DecoderAvailable;
+            if (cached != null) return cached.booleanValue();
+            boolean found = false;
+            Process probe = null;
+            try {
+                File bin = binary(ctx);
+                if (bin == null) {
+                    eac3DecoderAvailable = Boolean.FALSE;
+                    return false;
+                }
+                probe = new ProcessBuilder(bin.getAbsolutePath(), "-hide_banner", "-decoders")
+                    .redirectErrorStream(true).start();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        probe.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String[] fields = line.trim().split("\\s+");
+                        if (fields.length >= 2 && fields[0].length() == 6
+                                && fields[0].charAt(0) == 'A' && "eac3".equals(fields[1])) {
+                            found = true;
+                        }
+                    }
+                }
+                int code = probe.waitFor();
+                eac3DecoderAvailable = Boolean.valueOf(code == 0 && found);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                eac3DecoderAvailable = Boolean.FALSE;
+            } catch (Exception e) {
+                Log.w(TAG, "could not inspect FFmpeg E-AC-3 decoder: " + e.getMessage());
+                eac3DecoderAvailable = Boolean.FALSE;
+            } finally {
+                if (probe != null && probe.isAlive()) probe.destroy();
+            }
+            return eac3DecoderAvailable.booleanValue();
+        }
+    }
+
     /** The bundled ffmpeg executable, or null when this ABI has no build. */
     public static File binary(Context ctx) {
         File f = new File(ctx.getApplicationInfo().nativeLibraryDir, "libffmpeg.so");
@@ -75,6 +123,12 @@ public final class LiveRemux {
             throw new IOException("ffmpeg is not bundled for this ABI");
         }
 
+        // This APK's minimal FFmpeg may lack the E-AC-3 decoder. If so, pass
+        // the original audio bitstream through instead of requesting a decode.
+        boolean transcodeAudioToAac = hasEac3Decoder(ctx);
+        Log.i(TAG, transcodeAudioToAac
+            ? "Audio: AAC transcode (E-AC-3 decoder available)"
+            : "Audio: passthrough (FFmpeg has no E-AC-3 decoder)");
         List<String> cmd = new ArrayList<>();
         cmd.add(bin.getAbsolutePath());
         cmd.add("-hide_banner");
@@ -89,9 +143,11 @@ public final class LiveRemux {
         cmd.add("-map"); cmd.add("0:a:0?");
         cmd.add("-sn"); cmd.add("-dn");
         cmd.add("-c:v"); cmd.add("copy");
-        cmd.add("-c:a"); cmd.add("aac");
-        cmd.add("-b:a"); cmd.add("192k");
-        cmd.add("-ac"); cmd.add("2");
+        cmd.add("-c:a"); cmd.add(transcodeAudioToAac ? "aac" : "copy");
+        if (transcodeAudioToAac) {
+            cmd.add("-b:a"); cmd.add("192k");
+            cmd.add("-ac"); cmd.add("2");
+        }
         cmd.add("-movflags"); cmd.add("+frag_keyframe+empty_moov+default_base_moof");
         cmd.add("-max_muxing_queue_size"); cmd.add("4096");
         cmd.add("-flush_packets"); cmd.add("1");

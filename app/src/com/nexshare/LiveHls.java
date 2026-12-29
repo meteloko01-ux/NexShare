@@ -131,6 +131,8 @@ public final class LiveHls {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         File dir = new File(root, id);
         if (!dir.mkdirs()) throw new IOException("sem espaço para o cache de conversão");
+        // Match LiveRemux: preserve source audio if FFmpeg cannot decode E-AC-3.
+        boolean transcodeAudioToAac = LiveRemux.hasEac3Decoder(ctx);
         List<String> cmd = new ArrayList<>();
         cmd.add(binary(ctx).getAbsolutePath());
         cmd.add("-hide_banner");
@@ -147,9 +149,11 @@ public final class LiveHls {
         cmd.add("-sn");
         cmd.add("-dn");
         cmd.add("-c:v"); cmd.add("copy");
-        cmd.add("-c:a"); cmd.add("aac");
-        cmd.add("-b:a"); cmd.add("192k");
-        cmd.add("-ac"); cmd.add("2");
+        cmd.add("-c:a"); cmd.add(transcodeAudioToAac ? "aac" : "copy");
+        if (transcodeAudioToAac) {
+            cmd.add("-b:a"); cmd.add("192k");
+            cmd.add("-ac"); cmd.add("2");
+        }
         cmd.add("-max_muxing_queue_size"); cmd.add("4096");
         cmd.add("-flush_packets"); cmd.add("1");
         cmd.add("-hls_time"); cmd.add("2");
