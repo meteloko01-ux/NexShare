@@ -3960,7 +3960,11 @@ function DebridHub(body, win) {
       el('button', { class: 'btn', onclick: checkAddonHealth }, icon('info'), ' Verificar saúde'),
       el('button', { class: 'btn', onclick: clearAddonCache }, icon('trash'), ' Limpar cache')
     ),
-    el('div', { id: 'addonHealthOut', class: 'mono', style: { fontSize: '12px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px', minHeight: '60px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-2)' } }, 'Clique em "Verificar saúde" para testar a conexão com o scraper.')
+    el('div', { id: 'addonHealthOut', class: 'mono', style: { fontSize: '12px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px', minHeight: '60px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-2)' } }, 'Clique em "Verificar saúde" para testar a conexão com o scraper.'),
+    el('h4', { style: { margin: '16px 0 6px' }, text: 'Monitor de reprodução Nuvio (tempo real)' }),
+    el('div', { class: 'dim', style: { fontSize: '12px', marginBottom: '8px' }, text: 'Mostra pedidos que chegaram ao celular, torrents criados pelo addon, bytes recebidos, velocidade, peers e se o servidor está entregando vídeo. Atualiza automaticamente a cada 2 segundos.' }),
+    el('div', { id: 'addonActivityOut', class: 'mono', style: { fontSize: '12px', background: '#101923', color: '#b9f6ca', border: '1px solid #2b4657', borderRadius: '6px', padding: '10px', minHeight: '82px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, 'Carregando atividade do Nuvio…'),
+    el('button', { class: 'btn', style: { marginTop: '8px' }, onclick: refreshAddonActivity }, 'Atualizar monitor')
   );
 
   // Load current addon settings
@@ -3977,6 +3981,7 @@ function DebridHub(body, win) {
     streamCard.style.display = t === 'stream' ? 'block' : 'none';
     guideCard.style.display = t === 'guide' ? 'block' : 'none';
     addonCard.style.display = t === 'addon' ? 'block' : 'none';
+    if (t === 'addon') refreshAddonActivity();
   }
 
   async function loadAddonSettings() {
@@ -4038,7 +4043,48 @@ function DebridHub(body, win) {
       await api('addon/clear-cache', null, { method: 'POST' });
       toast('Cache limpo');
       checkAddonHealth();
+      refreshAddonActivity();
     } catch (e) { toast('Falha: ' + e.message); }
+  }
+
+  async function refreshAddonActivity() {
+    const out = $('#addonActivityOut');
+    if (!out) return;
+    try {
+      const r = await api('addon/activity');
+      const lines = [];
+      lines.push('Conexoes de reproducao abertas no NexShare: ' + (r.activeStreams || 0));
+      lines.push('Ultimo pedido: ' + (r.lastRequestAt ? new Date(r.lastRequestAt).toLocaleString() : 'nenhum'));
+      lines.push('Estado do ultimo pedido: ' + (r.lastStatus || 'sem informacao'));
+      if (r.lastFile) lines.push('Arquivo enviado: ' + r.lastFile);
+      if (r.lastHash) lines.push('InfoHash: ' + r.lastHash);
+      if (r.lastError) lines.push('ERRO: ' + r.lastError);
+      const tasks = r.tasks || [];
+      if (!tasks.length) {
+        lines.push('');
+        lines.push('Nenhum torrent iniciado pelo addon Nuvio.');
+        lines.push('Se o CineBiel entregou uma URL direta, o video pode tocar sem passar pelo servidor do celular.');
+      } else {
+        lines.push('');
+        lines.push('TORRENTS RECEBIDOS PELO CELULAR: ' + tasks.length);
+        for (const t of tasks) {
+          const pct = t.total > 0 ? Math.min(100, t.done / t.total * 100) : 0;
+          const state = t.error ? 'ERRO' : (t.awaitingSelection ? 'Aguardando metadados/arquivo' :
+            t.status === 'downloading' ? 'Baixando pelo celular' :
+            t.status === 'seeding' ? 'Completo / semeando' : t.status);
+          lines.push('');
+          lines.push(t.name || 'Torrent sem nome');
+          lines.push('Estado: ' + state + (t.streaming ? ' · arquivo de video selecionado' : ''));
+          lines.push('Recebido: ' + fmtSize(t.done || 0) + ' / ' + (t.total > 0 ? fmtSize(t.total) : 'tamanho pendente') + ' (' + pct.toFixed(1) + '%)');
+          lines.push('Velocidade: ↓ ' + fmtRate(t.speed || 0) + ' · ↑ ' + fmtRate(t.upSpeed || 0));
+          lines.push('Peers: ' + (t.peers || 0) + ' · Seeds: ' + (t.seeds || 0));
+          if (t.error) lines.push('Erro do torrent: ' + t.error);
+        }
+      }
+      out.textContent = lines.join('\n');
+    } catch (e) {
+      out.textContent = 'Nao foi possivel ler a atividade do Nuvio: ' + e.message;
+    }
   }
 
   function copyText(text, msg) {
@@ -4328,8 +4374,10 @@ ${t.name}`,
 
   refreshActive();
   st.timer = setInterval(() => { if (st.tab === 'stream') refreshActive(); }, 2500);
+  refreshAddonActivity();
+  const addonActivityTimer = setInterval(() => { if (st.tab === 'addon') refreshAddonActivity(); }, 2000);
   switchTab('guide');
-  return { destroy() { clearInterval(st.timer); }, handle(arg) { if (arg && arg.magnet) openApp('torrents', { add: arg.magnet }); } };
+  return { destroy() { clearInterval(st.timer); clearInterval(addonActivityTimer); }, handle(arg) { if (arg && arg.magnet) openApp('torrents', { add: arg.magnet }); } };
 }
 
 // ---------------------------------------------------------------- auth & boot

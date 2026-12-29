@@ -69,7 +69,8 @@ public class DownloadManager {
                     .put("status", status).put("error", error == null ? JSONObject.NULL : error)
                     .put("total", total).put("done", done).put("speed", speed).put("upSpeed", upSpeed)
                     .put("peers", peers).put("seeds", seeds).put("created", created)
-                    .put("eta", etaSeconds());
+                    .put("eta", etaSeconds()).put("priorityFile", priorityFile)
+                    .put("streaming", priorityFile >= 0);
                 if (hash != null) o.put("hash", hash);
                 if (fromAddon) o.put("fromAddon", true);
                 if (ephemeral) o.put("ephemeral", true);

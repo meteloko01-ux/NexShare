@@ -49,6 +49,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -75,6 +76,15 @@ public class WebApi implements HttpServer.Handler {
     private long[] lastCpu;
     private long lastProcCpu = -1;
     private long lastProcTime = -1;
+
+    // Live visibility for Nuvio requests handled by this phone.
+    private final AtomicInteger activeAddonStreams = new AtomicInteger();
+    private volatile long lastAddonRequestAt;
+    private volatile long lastAddonRequestEndedAt;
+    private volatile String lastAddonHash = "";
+    private volatile String lastAddonFile = "";
+    private volatile String lastAddonStatus = "Nenhuma requisicao do Nuvio recebida";
+    private volatile String lastAddonError = "";
 
     public WebApi(Context ctx, HttpServer[] serverRef) {
         this.ctx = ctx.getApplicationContext();
@@ -204,6 +214,11 @@ public class WebApi implements HttpServer.Handler {
         if (p.equals("/api/addon/health")) {
             if (!authorized(req)) { res.error(401, "unauthorized"); return; }
             addonHealth(req, res);
+            return;
+        }
+        if (p.equals("/api/addon/activity")) {
+            if (!authorized(req)) { res.error(401, "unauthorized"); return; }
+            addonActivity(res);
             return;
         }
         if (p.equals("/api/webdav/toggle")) {
@@ -3570,6 +3585,29 @@ public class WebApi implements HttpServer.Handler {
         res.json(200, o.toString());
     }
 
+    /** Real-time view of Nuvio requests and torrent tasks handled by this phone. */
+    private void addonActivity(HttpServer.Response res) throws IOException {
+        JSONObject out = new JSONObject();
+        put(out, "activeStreams", activeAddonStreams.get());
+        put(out, "lastRequestAt", lastAddonRequestAt);
+        put(out, "lastRequestEndedAt", lastAddonRequestEndedAt);
+        put(out, "lastHash", lastAddonHash);
+        put(out, "lastFile", lastAddonFile);
+        put(out, "lastStatus", lastAddonStatus);
+        put(out, "lastError", lastAddonError);
+        JSONArray tasks = new JSONArray();
+        for (DownloadManager.Task task : DownloadManager.get(ctx).getTorrentTasks()) {
+            if (!task.fromAddon) continue;
+            JSONObject item = task.toJson();
+            put(item, "streaming", task.priorityFile >= 0);
+            put(item, "priorityFile", task.priorityFile);
+            tasks.put(item);
+        }
+        put(out, "tasks", tasks);
+        res.header("Cache-Control", "no-store");
+        res.json(200, out.toString());
+    }
+
     /** Updates addon settings from the web UI. */
     private void addonSettings(HttpServer.Request req, HttpServer.Response res) throws IOException {
         if (!"POST".equals(req.method)) {
@@ -3648,6 +3686,27 @@ public class WebApi implements HttpServer.Handler {
      */
     private void addonStreamFile(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
         String hash = req.param("h");
+        lastAddonRequestAt = System.currentTimeMillis();
+        lastAddonHash = hash == null ? "" : hash.toLowerCase(Locale.ROOT);
+        lastAddonFile = "";
+        lastAddonError = "";
+        lastAddonStatus = "Pedido de reproducao recebido do Nuvio";
+        activeAddonStreams.incrementAndGet();
+        try {
+            addonStreamFileInternal(req, res, key);
+            lastAddonStatus = "Requisicao de reproducao encerrada";
+        } catch (IOException e) {
+            lastAddonError = e.getMessage() == null ? e.toString() : e.getMessage();
+            lastAddonStatus = "Falha ao entregar o stream";
+            throw e;
+        } finally {
+            activeAddonStreams.decrementAndGet();
+            lastAddonRequestEndedAt = System.currentTimeMillis();
+        }
+    }
+
+    private void addonStreamFileInternal(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
+        String hash = req.param("h");
         if (hash == null || hash.length() < 20) {
             res.error(400, "hash invalido");
             return;
@@ -3678,6 +3737,7 @@ public class WebApi implements HttpServer.Handler {
         // The player is already connected here, so give the swarm more time than the old
         // addon-resolution timeout. This is visible as a loading spinner in Nuvio, not as an
         // instant "playback error".
+        lastAddonStatus = "Buscando metadados do torrent no swarm";
         int timeoutMs = Math.max(15_000, Settings.addonMetadataTimeoutMs(ctx));
         long deadline = System.currentTimeMillis() + timeoutMs;
         List<JSONObject> files = te.listFiles(t);
@@ -3695,6 +3755,8 @@ public class WebApi implements HttpServer.Handler {
         }
         if (idx < 0) idx = te.pickBestFile(t);
         if (idx < 0) {
+            lastAddonStatus = "Torrent recebido, mas nenhum video foi encontrado";
+            lastAddonError = "nenhum video encontrado no torrent";
             res.error(404, "nenhum video encontrado no torrent");
             return;
         }
@@ -3733,6 +3795,8 @@ public class WebApi implements HttpServer.Handler {
             try { Thread.sleep(200); } catch (InterruptedException e) { break; }
             earlyStream = dm.locateTorrentFile(source);
         }
+        lastAddonFile = rel;
+        lastAddonStatus = "Enviando video pelo servidor NexShare";
         boolean convert = addonNeedsConversion(rel) && LiveRemux.available(ctx);
         if (convert) {
             live(req, res, source);
