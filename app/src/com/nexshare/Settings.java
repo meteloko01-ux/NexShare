@@ -318,10 +318,10 @@ public final class Settings {
 
     // ---------- Nuvio / Debrid Addon settings ----------
 
-    /** Custom scraper URL for the Nuvio addon (default: torrentio.strem.fun). */
+    /** Custom scraper URL for the Nuvio addon; empty until the user configures a provider. */
     public static String addonScraperUrl(Context c) {
         String url = prefs(c).getString("addonScraperUrl", null);
-        if (url == null || url.trim().isEmpty()) return "https://torrentio.strem.fun";
+        if (url == null || url.trim().isEmpty()) return "";
         return normalizeScraperUrl(url);
     }
 
