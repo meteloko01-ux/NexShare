@@ -74,15 +74,19 @@ jobs:
             throw "Expected APK not found: $apk"
           }
           $aapt = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/aapt.exe'
-          $badging = & $aapt dump badging $apk
+          $badging = @(& $aapt dump badging $apk)
           if ($LASTEXITCODE -ne 0) { throw 'aapt package inspection failed.' }
           $badging | Select-String "package: name=|application-label:"
-          if ($badging -notmatch "package: name='com\.nexshare\.securitytest'") {
+
+          $packageLine = @($badging | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest'") })
+          if ($packageLine.Count -eq 0) {
             throw 'APK does not have the isolated test package ID.'
           }
-          if ($badging -notmatch "application-label:'NexShare Security Test'") {
+          $labelLine = @($badging | Where-Object { $_.StartsWith("application-label:'NexShare Security Test'") })
+          if ($labelLine.Count -eq 0) {
             throw 'APK does not have the expected test label.'
           }
+
           $apksigner = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/apksigner.bat'
           & $apksigner verify --verbose $apk
           if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
