@@ -82,12 +82,21 @@ public class WebApi implements HttpServer.Handler {
     // Live visibility for Nuvio requests handled by this phone.
     private final AtomicInteger activeAddonStreams = new AtomicInteger();
     private final AtomicLong addonBytesSentTotal = new AtomicLong();
+    private final AtomicLong addonBytesSentThisRequest = new AtomicLong();
     private volatile long lastAddonRequestAt;
     private volatile long lastAddonRequestEndedAt;
     private volatile String lastAddonHash = "";
     private volatile String lastAddonFile = "";
     private volatile String lastAddonStatus = "Nenhuma requisicao do Nuvio recebida";
     private volatile String lastAddonError = "";
+    private volatile String lastAddonTaskStatus = "";
+    private volatile String lastAddonMediaType = "";
+    private volatile boolean lastAddonConversion;
+    private volatile long lastAddonTorrentBytes;
+    private volatile long lastAddonFileBytes;
+    private volatile long lastAddonContiguousBytes;
+    private volatile long lastAddonSourceLength;
+    private volatile boolean lastAddonSourceExists;
 
     public WebApi(Context ctx, HttpServer[] serverRef) {
         this.ctx = ctx.getApplicationContext();
@@ -881,10 +890,12 @@ public class WebApi implements HttpServer.Handler {
             @Override public void write(int b) throws IOException {
                 out.write(b);
                 addonBytesSentTotal.incrementAndGet();
+                addonBytesSentThisRequest.incrementAndGet();
             }
             @Override public void write(byte[] b, int off, int len) throws IOException {
                 out.write(b, off, len);
                 addonBytesSentTotal.addAndGet(len);
+                addonBytesSentThisRequest.addAndGet(len);
             }
         };
     }
@@ -3610,12 +3621,26 @@ public class WebApi implements HttpServer.Handler {
         JSONObject out = new JSONObject();
         put(out, "activeStreams", activeAddonStreams.get());
         put(out, "bytesSentTotal", addonBytesSentTotal.get());
+        put(out, "bytesSentThisRequest", addonBytesSentThisRequest.get());
         put(out, "lastRequestAt", lastAddonRequestAt);
         put(out, "lastRequestEndedAt", lastAddonRequestEndedAt);
         put(out, "lastHash", lastAddonHash);
         put(out, "lastFile", lastAddonFile);
         put(out, "lastStatus", lastAddonStatus);
         put(out, "lastError", lastAddonError);
+        put(out, "taskStatus", lastAddonTaskStatus);
+        put(out, "mediaType", lastAddonMediaType);
+        put(out, "conversion", lastAddonConversion);
+        put(out, "torrentBytes", lastAddonTorrentBytes);
+        put(out, "fileBytes", lastAddonFileBytes);
+        put(out, "contiguousBytes", lastAddonContiguousBytes);
+        put(out, "sourceLength", lastAddonSourceLength);
+        put(out, "sourceExists", lastAddonSourceExists);
+        put(out, "ffmpegState", LiveRemux.lastState());
+        put(out, "ffmpegError", LiveRemux.lastError());
+        put(out, "ffmpegInputBytes", LiveRemux.lastInputBytes());
+        put(out, "ffmpegOutputBytes", LiveRemux.lastOutputBytes());
+        put(out, "ffmpegExitCode", LiveRemux.lastExitCode());
         JSONArray tasks = new JSONArray();
         for (DownloadManager.Task task : DownloadManager.get(ctx).getTorrentTasks()) {
             if (!task.fromAddon) continue;
@@ -3711,11 +3736,31 @@ public class WebApi implements HttpServer.Handler {
         lastAddonHash = hash == null ? "" : hash.toLowerCase(Locale.ROOT);
         lastAddonFile = "";
         lastAddonError = "";
+        lastAddonTaskStatus = "";
+        lastAddonMediaType = "";
+        lastAddonConversion = false;
+        lastAddonTorrentBytes = 0;
+        lastAddonFileBytes = 0;
+        lastAddonContiguousBytes = 0;
+        lastAddonSourceLength = 0;
+        lastAddonSourceExists = false;
+        addonBytesSentThisRequest.set(0);
         lastAddonStatus = "Pedido de reproducao recebido do Nuvio";
         activeAddonStreams.incrementAndGet();
         try {
             addonStreamFileInternal(req, res, key);
-            lastAddonStatus = "Requisicao de reproducao encerrada";
+            long sent = addonBytesSentThisRequest.get();
+            if (sent > 0) {
+                lastAddonStatus = "NexShare enviou " + sent + " bytes de video nesta requisicao";
+                lastAddonError = "";
+            } else {
+                lastAddonStatus = "Pedido chegou ao NexShare, mas 0 bytes de video foram enviados";
+                if (lastAddonError.isEmpty()) {
+                    lastAddonError = lastAddonConversion
+                        ? ("FFmpeg: " + LiveRemux.lastState() + (LiveRemux.lastError().isEmpty() ? "" : " — " + LiveRemux.lastError()))
+                        : "A resposta terminou antes de enviar dados de video";
+                }
+            }
         } catch (IOException e) {
             lastAddonError = e.getMessage() == null ? e.toString() : e.getMessage();
             lastAddonStatus = "Falha ao entregar o stream";
@@ -3729,6 +3774,8 @@ public class WebApi implements HttpServer.Handler {
     private void addonStreamFileInternal(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
         String hash = req.param("h");
         if (hash == null || hash.length() < 20) {
+            lastAddonStatus = "InfoHash invalido recebido da TV";
+            lastAddonError = "hash invalido";
             res.error(400, "hash invalido");
             return;
         }
@@ -3752,9 +3799,13 @@ public class WebApi implements HttpServer.Handler {
         }
         TorrentEngine te = dm.torrentEngine();
         if (te == null) {
+            lastAddonStatus = "Motor de torrent indisponivel";
+            lastAddonError = "torrent engine unavailable";
             res.error(503, "torrent engine unavailable");
             return;
         }
+        lastAddonTaskStatus = t.status == null ? "" : t.status;
+        lastAddonTorrentBytes = t.done;
         // The player is already connected here, so give the swarm more time than the old
         // addon-resolution timeout. This is visible as a loading spinner in Nuvio, not as an
         // instant "playback error".
@@ -3767,6 +3818,8 @@ public class WebApi implements HttpServer.Handler {
             files = te.listFiles(t);
         }
         if (files.isEmpty()) {
+            lastAddonStatus = "Torrent recebido, mas os metadados nao chegaram";
+            lastAddonError = "metadados ainda nao chegaram - tente outro stream";
             res.error(503, "metadados ainda nao chegaram - tente outro stream");
             return;
         }
@@ -3814,6 +3867,12 @@ public class WebApi implements HttpServer.Handler {
         // written. Starting ffmpeg on that zero-byte file gives the player an empty 200
         // response (Nuvio: "conteúdo inválido"). Wait for a first byte as well.
         DownloadManager.StreamRef earlyStream = dm.locateTorrentFile(source);
+        lastAddonSourceExists = source.isFile();
+        lastAddonSourceLength = source.isFile() ? source.length() : 0;
+        lastAddonFileBytes = earlyStream != null ? earlyStream.downloaded() : 0;
+        lastAddonContiguousBytes = earlyStream != null ? earlyStream.contiguous() : 0;
+        lastAddonTorrentBytes = t.done;
+        lastAddonTaskStatus = t.status == null ? "" : t.status;
         long dataDeadline = System.currentTimeMillis() + 15_000;
         while (source.isFile() && source.length() == 0
                 && (earlyStream == null || earlyStream.downloaded() == 0)
@@ -3822,8 +3881,10 @@ public class WebApi implements HttpServer.Handler {
             earlyStream = dm.locateTorrentFile(source);
         }
         lastAddonFile = rel;
-        lastAddonStatus = "Enviando video pelo servidor NexShare";
+        lastAddonMediaType = rel;
         boolean convert = addonNeedsConversion(rel) && LiveRemux.available(ctx);
+        lastAddonConversion = convert;
+        lastAddonStatus = convert ? "Convertendo arquivo com FFmpeg" : "Preparando envio direto do arquivo";
         if (convert) {
             live(req, res, source);
         } else {

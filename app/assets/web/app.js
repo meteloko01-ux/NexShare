@@ -4055,11 +4055,26 @@ function DebridHub(body, win) {
       const lines = [];
       lines.push('Conexoes de reproducao abertas no NexShare: ' + (r.activeStreams || 0));
       lines.push('Dados enviados pelos streams do addon (acumulado): ' + fmtSize(r.bytesSentTotal || 0));
+      lines.push('Dados enviados nesta tentativa: ' + fmtSize(r.bytesSentThisRequest || 0));
       lines.push('Ultimo pedido: ' + (r.lastRequestAt ? new Date(r.lastRequestAt).toLocaleString() : 'nenhum'));
       lines.push('Estado do ultimo pedido: ' + (r.lastStatus || 'sem informacao'));
       if (r.lastFile) lines.push('Arquivo enviado: ' + r.lastFile);
       if (r.lastHash) lines.push('InfoHash: ' + r.lastHash);
       if (r.lastError) lines.push('ERRO: ' + r.lastError);
+      if (r.lastFile) {
+        lines.push('Estado do torrent: ' + (r.taskStatus || '?'));
+        lines.push('Arquivo existe no disco: ' + (r.sourceExists ? 'sim' : 'nao') + ' · tamanho: ' + fmtSize(r.sourceLength || 0));
+        lines.push('Bytes recebidos do arquivo selecionado: ' + fmtSize(r.fileBytes || 0));
+        lines.push('Bytes continuos desde o inicio do arquivo: ' + fmtSize(r.contiguousBytes || 0));
+        lines.push('Bytes recebidos do torrent inteiro: ' + fmtSize(r.torrentBytes || 0));
+        lines.push('Conversao FFmpeg: ' + (r.conversion ? 'sim' : 'nao'));
+        if (r.conversion) {
+          lines.push('Estado FFmpeg: ' + (r.ffmpegState || '?'));
+          lines.push('FFmpeg leu: ' + fmtSize(r.ffmpegInputBytes || 0) + ' · gerou: ' + fmtSize(r.ffmpegOutputBytes || 0));
+          lines.push('FFmpeg exit code: ' + r.ffmpegExitCode);
+          if (r.ffmpegError) lines.push('Erro FFmpeg: ' + r.ffmpegError);
+        }
+      }
       const tasks = r.tasks || [];
       if (!tasks.length) {
         lines.push('');
