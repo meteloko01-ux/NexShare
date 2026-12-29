@@ -3122,7 +3122,6 @@ public class WebApi implements HttpServer.Handler {
      * played, makes the phone download that exact file (paused until then, so nothing is
      * downloaded just because you browsed).
      */
-    private static final String DEFAULT_ADDON_SCRAPER = "https://torrentio.strem.fun";
     private final java.util.Map<String, java.util.Map<String, CachedScraperResult>> scraperCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<String> scraperRefreshing = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -3249,7 +3248,7 @@ public class WebApi implements HttpServer.Handler {
         res.json(200, m.toString());
     }
 
-    /** Fetches the scraper (Torrentio) JSON for a movie/series id with caching. */
+    /** Fetches the configured scraper JSON for a movie/series id with caching. */
     private JSONObject fetchScraperCached(String type, String id) throws IOException {
         id = normalizeAddonId(id);
         int cacheMinutes = Settings.addonCacheMinutes(ctx);
@@ -3257,6 +3256,9 @@ public class WebApi implements HttpServer.Handler {
         java.util.Map<String, CachedScraperResult> typeCache = scraperCache.computeIfAbsent(type, k -> new java.util.concurrent.ConcurrentHashMap<>());
         CachedScraperResult cached = typeCache.get(cacheKey);
         String base = addonScraperUrl();
+        if (base == null || base.trim().isEmpty()) {
+            throw new IOException("Nenhum scraper configurado. Abra Configurar Addon Nuvio e informe o manifesto do CineBiel.");
+        }
         if (cached != null) {
             if (!cached.isExpired(cacheMinutes)) {
                 return cached.data;
@@ -3269,16 +3271,10 @@ public class WebApi implements HttpServer.Handler {
         }
         JSONObject result;
         try {
+            // Use only the scraper explicitly configured by the user. Never silently query another provider.
             result = fetchScraperJson(base, type, id);
         } catch (IOException first) {
-            // A stale/misconfigured custom scraper must not break playback. Fall back to the
-            // official Torrentio once, and keep both messages when that also fails.
-            if (DEFAULT_ADDON_SCRAPER.equals(base)) throw first;
-            try {
-                result = fetchScraperJson(DEFAULT_ADDON_SCRAPER, type, id);
-            } catch (IOException second) {
-                throw new IOException(first.getMessage() + "; padrao: " + second.getMessage());
-            }
+            throw new IOException("O scraper configurado falhou; nenhuma fonte alternativa foi consultada: " + first.getMessage(), first);
         }
         typeCache.put(cacheKey, new CachedScraperResult(result));
         // Clean old cache entries periodically
@@ -3291,7 +3287,7 @@ public class WebApi implements HttpServer.Handler {
         return result;
     }
 
-    /** Refreshes an expired scraper entry without making Nuvio wait for Torrentio. */
+    /** Refreshes an expired scraper entry without making Nuvio wait for the configured scraper. */
     private void refreshScraperAsync(String base, String type, String id, String cacheKey,
                                      java.util.Map<String, CachedScraperResult> typeCache) {
         if (!scraperRefreshing.add(cacheKey)) return;
