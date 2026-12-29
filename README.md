@@ -141,6 +141,13 @@ NexShare **is** the addon: install it in Nuvio (or Stremio) and the phone resolv
    Stremio: **Addons → Install from URL**.
 3. Pick a movie/episode and tap a stream marked **▶ desbridar no celular (NexShare)**.
 
+**Important:** the manifest URL must point to the phone, never to `127.0.0.1` or
+`localhost`. Those addresses always refer to the device making the request; on the LG TV
+they point back to the TV, not to the Redmi. If the NexShare dashboard was opened on the
+phone through a loopback URL, the Debrid Hub now substitutes the phone's LAN IP when it
+generates the local manifest URL. Use that LAN URL while both devices are on the same Wi-Fi;
+use the public HTTPS tunnel URL only when the TV is outside the home network.
+
 How it works: the addon asks [Torrentio](https://torrentio.strem.fun) for torrents (no debrid key
 needed) and turns every result into a link to `…/addon/<key>/play?h=<hash>&i=<file>`. Nothing is
 downloaded while you browse — the torrent is added in **metadata-only mode** when you tap a
