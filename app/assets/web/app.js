@@ -3865,7 +3865,7 @@ function DebridHub(body, win) {
       const manifestTunnel = State.tunnelUrl ? State.tunnelUrl + '/addon/' + apiKey() + '/manifest.json' : '';
       const testOut = el('div', { class: 'dim', style: { fontSize: '12px', marginTop: '6px' } });
       return el('div', { style: { fontSize: '13px', lineHeight: 1.7 } },
-        el('p', { style: { margin: '0 0 8px' }, text: 'Este addon faz o Nuvio (e o Stremio) usar o celular como debrid: ele consulta o Torrentio, e o torrent só entra no celular buscando metadados quando você toca no stream. O arquivo escolhido começa a baixar e toca na hora.' }),
+        el('p', { style: { margin: '0 0 8px' }, text: 'Este addon faz o Nuvio (e o Stremio) usar o celular como debrid: ele consulta somente o scraper configurado, e o torrent só entra no celular quando você toca no stream. O arquivo escolhido começa a baixar e toca na hora.' }),
         code(manifest),
         manifestTunnel ? el('div', { style: { marginTop: '6px' } }, code(manifestTunnel)) : el('div', null),
         el('ol', { style: { margin: '8px 0 0', paddingLeft: '20px' } },
@@ -3878,17 +3878,17 @@ function DebridHub(body, win) {
             onclick: async (e) => {
               const b = e.currentTarget;
               b.disabled = true;
-              testOut.textContent = 'Testando o Torrentio a partir do celular…';
+              testOut.textContent = 'Testando o scraper configurado a partir do celular…';
               try {
                 const r = await api('addon/test', { id: 'tt0111161' });
-                if (r.ok) testOut.textContent = `✓ Torrentio respondeu ${r.streams} resultado(s) em ${r.ms} ms`;
+                if (r.ok) testOut.textContent = `✓ Scraper respondeu ${r.streams} resultado(s) em ${r.ms} ms`;
                 else testOut.textContent = `✗ Falha (${r.ms} ms): ${r.error}`;
               } catch (err) {
                 testOut.textContent = '✗ ' + err.message;
               } finally { b.disabled = false; }
             }
           }, 'Testar addon'),
-          el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'o teste consulta o Torrentio pelo celular' })),
+          el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'o teste consulta o scraper configurado pelo celular' })),
         testOut,
         el('p', { class: 'dim', style: { margin: '8px 0 0', fontSize: '12px' }, text: 'Fora de casa, use a URL pública (liga o Acesso Remoto primeiro). Se o celular tiver o app do PC com "Mandar pro PC automaticamente" ligado, os torrents vindos do addon ficam de fora, para o arquivo não sair do celular no meio do filme.' }));
     })(),
