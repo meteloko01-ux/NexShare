@@ -285,6 +285,8 @@ public class TorrentEngine {
                     case SEEDING: t.status = "seeding"; break;
                     default: t.status = "downloading";
                 }
+                // Keep pieces at the current playback frontier ahead of later pieces.
+                if (t.priorityFile >= 0) prioritizeStreamingWindow(t, h);
             } catch (Throwable ignored) { }
         }
     }
@@ -493,13 +495,53 @@ public class TorrentEngine {
             Priority[] prios = new Priority[n];
             for (int i = 0; i < n; i++) {
                 if (want != null && !want[i]) prios[i] = Priority.IGNORE;
-                else if (i == stream) prios[i] = Priority.TOP_PRIORITY;
                 else prios[i] = Priority.DEFAULT;
             }
             h.prioritizeFiles(prios);
             t.prioApplied = true;
             t.selectionApplied = true;
+            if (stream >= 0 && stream < n) {
+                prioritizeStreamingWindow(t, h);
+            }
         } catch (Throwable ignored) { }
+    }
+
+    /**
+     * Prioritize a bounded window beginning at the first missing piece of the selected file.
+     * Libtorrent's file-level priority applies equally to every piece in that file; assigning
+     * piece priorities separately gives the start of the media a real advantage over its tail.
+     */
+    private void prioritizeStreamingWindow(DownloadManager.Task t, TorrentHandle h) {
+        if (t == null || h == null || t.priorityFile < 0) return;
+        try {
+            TorrentInfo ti = h.torrentFile();
+            if (ti == null) return;
+            FileStorage fs = ti.files();
+            int file = t.priorityFile;
+            if (file >= fs.numFiles()) return;
+            int first = fs.pieceIndexAtFile(file);
+            int last = fs.lastPieceIndexAtFile(file);
+            int pieceLength = ti.pieceLength();
+            long size = fs.fileSize(file);
+            if (first < 0 || last < first || pieceLength <= 0 || size <= 0) return;
+
+            long fileOffset = fs.fileOffset(file);
+            long contiguous = Math.min(fileContiguous(t, file), size);
+            long absoluteFrontier = Math.min(fileOffset + contiguous, fileOffset + size - 1);
+            int frontier = (int) (absoluteFrontier / pieceLength);
+            frontier = Math.max(first, Math.min(last, frontier));
+
+            // Twelve pieces provide a bounded startup/read-ahead window; it moves as
+            // contiguous data advances. No piece deadlines or sequential-range native calls.
+            int end = Math.min(last, frontier + 11);
+            for (int piece = frontier; piece <= end; piece++) {
+                if (!h.havePiece(piece) && h.piecePriority(piece) != Priority.TOP_PRIORITY) {
+                    h.piecePriority(piece, Priority.TOP_PRIORITY);
+                }
+            }
+        } catch (Throwable ignored) {
+            // A priority update must never take down the torrent engine.
+        }
     }
 
     /** Index of the file to stream for a torrent (biggest video), or NO_STREAM. */
