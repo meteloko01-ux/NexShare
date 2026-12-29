@@ -352,7 +352,7 @@ public class MainActivity extends Activity {
 
         LinearLayout updateCard = card(body);
         updateCard.addView(text("App Version & Updates", 15, 0xFF1D2733, true));
-        TextView verText = text(tr("Installed: v") + Flavor.VERSION + (Flavor.ROOT ? tr(" (Root Edition)") : tr(" (Standard)"), 13, 0xFF6B7785, false);
+        TextView verText = text(tr("Installed: v") + Flavor.VERSION + (Flavor.ROOT ? tr(" (Root Edition)") : tr(" (Standard)")), 13, 0xFF6B7785, false);
         verText.setPadding(0, dp(2), 0, dp(6));
         updateCard.addView(verText);
 
