@@ -809,15 +809,27 @@ public class WebApi implements HttpServer.Handler {
 
         if ("index.m3u8".equals(name)) {
             String playlist = LiveHls.playlistText(session);
+            // Several TV clients reject an empty EVENT playlist. Wait for a completed first
+            // segment while the torrent feeder and FFmpeg continue independently.
+            long startupDeadline = System.currentTimeMillis() + 20_000L;
+            while (playlist == null && session.processAlive()
+                    && System.currentTimeMillis() < startupDeadline) {
+                try { Thread.sleep(200L); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                playlist = LiveHls.playlistText(session);
+            }
             if (playlist == null) {
                 if (!session.processAlive()) {
                     String detail = session.errorTail();
-                    res.error(502, "FFmpeg encerrou antes de gerar a playlist"
+                    res.error(502, "FFmpeg encerrou antes do primeiro segmento"
                         + (detail.isEmpty() ? "" : ": " + detail));
                     return;
                 }
-                // A live EVENT playlist is reloadable while the torrent supplies its first pieces.
-                // Never return 404 just because FFmpeg is still probing/waiting.
+                // Retain a valid, reloadable EVENT playlist if the swarm needs longer.
+                // The HLS process/session is never destroyed because this request timed out.
                 playlist = LiveHls.waitingPlaylist();
             }
             boolean addonPlayback = "1".equals(req.param("addon"));
@@ -846,7 +858,7 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
         File segment = session.segment(name);
-        long waitUntil = System.currentTimeMillis() + 1800L;
+        long waitUntil = System.currentTimeMillis() + 8000L;
         while (!segment.isFile() && session.processAlive()
                 && System.currentTimeMillis() < waitUntil) {
             try { Thread.sleep(100L); }
@@ -3716,6 +3728,11 @@ public class WebApi implements HttpServer.Handler {
         DownloadManager dm = DownloadManager.get(ctx);
         dm.list();
         LiveHls.Session hls = LiveHls.get(lastAddonHlsSessionId);
+        DownloadManager.Task activeTask = lastAddonHash.isEmpty() ? null : dm.findByHash(lastAddonHash);
+        if (activeTask != null) {
+            lastAddonTorrentBytes = activeTask.done;
+            lastAddonTaskStatus = activeTask.status == null ? "" : activeTask.status;
+        }
         JSONObject out = new JSONObject();
         put(out, "activeStreams", activeAddonStreams.get() + LiveHls.activeSessions());
         put(out, "bytesSentTotal", addonBytesSentTotal.get());
@@ -3731,13 +3748,24 @@ public class WebApi implements HttpServer.Handler {
             ? hls.ref.status() : lastAddonTaskStatus);
         put(out, "mediaType", lastAddonMediaType);
         put(out, "conversion", lastAddonConversion);
-        put(out, "torrentBytes", lastAddonTorrentBytes);
+        put(out, "torrentBytes", activeTask != null ? activeTask.done : lastAddonTorrentBytes);
         put(out, "fileBytes", hls != null && hls.ref != null
             ? hls.ref.downloaded() : lastAddonFileBytes);
         put(out, "contiguousBytes", hls != null && hls.ref != null
             ? hls.ref.contiguous() : lastAddonContiguousBytes);
         put(out, "sourceLength", lastAddonSourceLength);
         put(out, "sourceExists", lastAddonSourceExists);
+        if (activeTask != null) {
+            put(out, "torrentSpeed", activeTask.speed);
+            put(out, "torrentUploadSpeed", activeTask.upSpeed);
+            put(out, "torrentPeers", activeTask.peers);
+            put(out, "torrentSeeds", activeTask.seeds);
+        } else {
+            put(out, "torrentSpeed", 0);
+            put(out, "torrentUploadSpeed", 0);
+            put(out, "torrentPeers", 0);
+            put(out, "torrentSeeds", 0);
+        }
         if (hls != null) {
             put(out, "ffmpegState", hls.state);
             put(out, "ffmpegError", hls.errorTail());

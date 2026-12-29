@@ -195,7 +195,8 @@ public final class LiveHls {
                     cmd.add("-ac"); cmd.add("2");
                 }
                 cmd.add("-max_muxing_queue_size"); cmd.add("4096");
-                cmd.add("-max_interleave_delta"); cmd.add("0");
+                // Zero disables the interleave bound and can stall first HLS output on dual-audio MKV.
+                // Keep FFmpeg's bounded default so a sparse secondary stream cannot hold the muxer forever.
                 cmd.add("-flush_packets"); cmd.add("1");
                 cmd.add("-hls_time"); cmd.add("2");
                 cmd.add("-hls_list_size"); cmd.add("0");

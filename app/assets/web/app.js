@@ -3964,7 +3964,10 @@ function DebridHub(body, win) {
     el('h4', { style: { margin: '16px 0 6px' }, text: 'Monitor de reprodução Nuvio (tempo real)' }),
     el('div', { class: 'dim', style: { fontSize: '12px', marginBottom: '8px' }, text: 'Mostra pedidos que chegaram ao celular, torrents criados pelo addon, bytes recebidos, velocidade, peers e se o servidor está entregando vídeo. Atualiza automaticamente a cada 2 segundos.' }),
     el('div', { id: 'addonActivityOut', class: 'mono', style: { fontSize: '12px', background: '#101923', color: '#b9f6ca', border: '1px solid #2b4657', borderRadius: '6px', padding: '10px', minHeight: '82px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, 'Carregando atividade do Nuvio…'),
-    el('button', { class: 'btn', style: { marginTop: '8px' }, onclick: refreshAddonActivity }, 'Atualizar monitor')
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' } },
+      el('button', { class: 'btn', onclick: refreshAddonActivity }, icon('refresh'), ' Atualizar monitor'),
+      el('button', { class: 'btn primary', onclick: copyAddonMonitor }, icon('copy'), ' Copiar monitor')
+    )
   );
 
   // Load current addon settings
@@ -4047,6 +4050,46 @@ function DebridHub(body, win) {
     } catch (e) { toast('Falha: ' + e.message); }
   }
 
+  async function copyAddonMonitor() {
+    const out = $('#addonActivityOut');
+    const value = out ? out.textContent : '';
+    if (!value.trim()) { toast('Monitor vazio'); return; }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        toast('Monitor copiado!');
+        return;
+      }
+    } catch { /* local HTTP / WebView may block the async clipboard API */ }
+
+    const area = el('textarea', {
+      rows: 16,
+      style: {
+        width: '100%', minHeight: '240px', boxSizing: 'border-box',
+        font: '12px/1.45 monospace', whiteSpace: 'pre', resize: 'vertical'
+      }
+    });
+    area.value = value;
+    const close = () => wrap.remove();
+    const wrap = el('div', {
+      id: 'modal',
+      onmousedown: e => { if (e.target === wrap) close(); }
+    }, el('div', { class: 'dialog wide' },
+      el('div', { class: 'd-head', text: 'Copiar monitor de reprodução' }),
+      el('div', { class: 'd-body' },
+        el('div', { class: 'hint', text: 'A cópia automática foi bloqueada. O texto está selecionado; use Copiar no menu do dispositivo.' }),
+        area
+      ),
+      el('div', { class: 'd-foot' },
+        el('button', { class: 'btn primary', text: 'Fechar', onclick: close })
+      )
+    ));
+    document.body.append(wrap);
+    area.focus();
+    area.select();
+    toast('Monitor selecionado para copiar');
+  }
+
   async function refreshAddonActivity() {
     const out = $('#addonActivityOut');
     if (!out) return;
@@ -4056,6 +4099,12 @@ function DebridHub(body, win) {
       lines.push('Conexoes de reproducao abertas no NexShare: ' + (r.activeStreams || 0));
       lines.push('Dados enviados pelos streams do addon (acumulado): ' + fmtSize(r.bytesSentTotal || 0));
       lines.push('Dados enviados nesta tentativa: ' + fmtSize(r.bytesSentThisRequest || 0));
+      if (r.hlsSession) {
+        lines.push('Sessao HLS: ' + r.hlsSession);
+        lines.push('Processo FFmpeg ativo: ' + (r.hlsProcessAlive ? 'sim' : 'nao'));
+        lines.push('Segmentos HLS gerados: ' + (r.hlsSegments || 0));
+        lines.push('Bytes de segmentos entregues a TV: ' + fmtSize(r.hlsHttpBytesSent || 0));
+      }
       lines.push('Ultimo pedido: ' + (r.lastRequestAt ? new Date(r.lastRequestAt).toLocaleString() : 'nenhum'));
       lines.push('Estado do ultimo pedido: ' + (r.lastStatus || 'sem informacao'));
       if (r.lastFile) lines.push('Arquivo enviado: ' + r.lastFile);
@@ -4071,6 +4120,8 @@ function DebridHub(body, win) {
         if (r.conversion) {
           lines.push('Estado FFmpeg: ' + (r.ffmpegState || '?'));
           lines.push('FFmpeg leu: ' + fmtSize(r.ffmpegInputBytes || 0) + ' · gerou: ' + fmtSize(r.ffmpegOutputBytes || 0));
+          if (r.hlsSegments != null) lines.push('Segmentos HLS: ' + r.hlsSegments);
+          if (r.hlsProcessAlive != null) lines.push('Processo HLS ativo: ' + (r.hlsProcessAlive ? 'sim' : 'nao'));
           lines.push('FFmpeg exit code: ' + r.ffmpegExitCode);
           if (r.ffmpegError) lines.push('Erro FFmpeg: ' + r.ffmpegError);
         }
@@ -4096,6 +4147,7 @@ function DebridHub(body, win) {
           lines.push('Recebido: ' + fmtSize(t.done || 0) + ' / ' + (t.total > 0 ? fmtSize(t.total) : 'tamanho pendente') + ' (' + pct.toFixed(1) + '%)');
           lines.push('Velocidade: ↓ ' + fmtRate(t.speed || 0) + ' · ↑ ' + fmtRate(t.upSpeed || 0));
           lines.push('Peers: ' + (t.peers || 0) + ' · Seeds: ' + (t.seeds || 0));
+          if (t.streaming) lines.push('Prioridade: arquivo de video selecionado / janela de 64 pecas');
           if (t.error) lines.push('Erro do torrent: ' + t.error);
         }
       }

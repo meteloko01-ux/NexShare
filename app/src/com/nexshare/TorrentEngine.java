@@ -61,16 +61,17 @@ public class TorrentEngine {
         SettingsPack sp = new SettingsPack();
         // Phones usually have one Wi-Fi/5G link, not a desktop swarm. These values keep the
         // engine responsive while giving a single stream enough peers to fill that link.
-        sp.activeDownloads(6);
+        // Slightly widen swarm capacity for a selected UHD stream without unbounded mobile resource use.
+        sp.activeDownloads(8);
         sp.activeSeeds(4);
-        sp.activeLimit(16);
-        sp.activeTrackerLimit(50);
-        sp.activeDhtLimit(100);
-        sp.activeLsdLimit(50);
-        sp.connectionsLimit(400);
-        sp.maxPeerlistSize(1200);
-        sp.maxQueuedDiskBytes(32 * 1024 * 1024);
-        sp.sendBufferWatermark(512 * 1024);
+        sp.activeLimit(20);
+        sp.activeTrackerLimit(60);
+        sp.activeDhtLimit(120);
+        sp.activeLsdLimit(60);
+        sp.connectionsLimit(600);
+        sp.maxPeerlistSize(2000);
+        sp.maxQueuedDiskBytes(64 * 1024 * 1024);
+        sp.sendBufferWatermark(1024 * 1024);
         sp.setEnableDht(true);
         sp.setEnableLsd(true);
         sp.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true);
@@ -626,11 +627,11 @@ public class TorrentEngine {
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
 
-            // A larger read-ahead window gives 4K/high-bitrate sources room to buffer.
-            // The maintenance worker recalculates this frontier every 700 ms.
+            // Prioritize up to 64 pieces ahead of the current playback frontier.
+            // The maintenance worker slides the bounded window every 700 ms.
             // Avoid setPieceDeadline/setSequentialRange: those native calls were unstable
             // with the bundled libtorrent4j 2.1.0-39 build.
-            int end = Math.min(last, frontier + 31);
+            int end = Math.min(last, frontier + 63);
             for (int piece = frontier; piece <= end; piece++) {
                 if (!h.havePiece(piece) && h.piecePriority(piece) != Priority.TOP_PRIORITY) {
                     h.piecePriority(piece, Priority.TOP_PRIORITY);
