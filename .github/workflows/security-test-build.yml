@@ -69,7 +69,7 @@ jobs:
       - name: Verify APK package identity and signature
         shell: pwsh
         run: |
-          $apk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.33.apk'
+          $apk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.34.apk'
           if (-not (Test-Path $apk)) {
             throw "Expected APK not found: $apk"
           }
@@ -94,7 +94,7 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-v1.10.33-security-test
-          path: dist/NexShare-v1.10.33.apk
+          name: NexShare-v1.10.34-security-test
+          path: dist/NexShare-v1.10.34.apk
           if-no-files-found: error
           retention-days: 7
