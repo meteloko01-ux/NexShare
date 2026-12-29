@@ -3816,7 +3816,7 @@ function DebridHub(body, win) {
   const apiBase = () => (State.tunnelUrl || lanBase()) + '/rest/1.0/';
   const apiKey = () => State.apiKey || '';
   const isLoopbackOrigin = () => {
-    const h = (location.hostname || '').toLowerCase().replace(/^\\[|\\]$/g, '');
+    const h = (location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
     return h === 'localhost' || h === '127.0.0.1' || h === '::1';
   };
   // If the dashboard itself was opened through localhost on the phone, never
@@ -3828,7 +3828,7 @@ function DebridHub(body, win) {
     const ip = (s.ip || '').trim();
     if (ip && ip !== '127.0.0.1' && ip !== '::1') return `http://${ip}:${s.port || 8080}`;
     const lan = (s.urls || []).find(u => u && u.kind === 'lan' && u.url);
-    if (lan) return String(lan.url).replace(/\\/+$/, '');
+    if (lan) return String(lan.url).replace(/\/+$/, '');
     return `http://nexshare.local:${s.port || 8080}`;
   };
 
