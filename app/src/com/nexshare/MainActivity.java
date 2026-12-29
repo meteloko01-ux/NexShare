@@ -271,7 +271,7 @@ public class MainActivity extends Activity {
                         boolean named = savedToken != null && !savedToken.isEmpty();
                         TunnelManager.get(MainActivity.this).start(named ? "named" : "quick", named ? savedToken : null);
                     } catch (Exception e) {
-                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, tr("Error: ") + e.getMessage(), Toast.LENGTH_LONG).show());
                     }
                 }).start();
             } else {
@@ -409,7 +409,7 @@ public class MainActivity extends Activity {
                             installUpdateBtn.setText(tr("Download & Install Update") + " v" + finalLatestVer);
                             installUpdateBtn.setOnClickListener(iv -> downloadAndInstall(finalDlUrl, installUpdateBtn, updateStatus));
                         } else if (!finalDlUrl.isEmpty()) {
-                            updateStatus.setText("✓ App is up to date (v" + Flavor.VERSION + ")");
+                            updateStatus.setText(tr("✓ App is up to date (v") + Flavor.VERSION + ")");
                             installUpdateBtn.setVisibility(View.VISIBLE);
                             installUpdateBtn.setText(tr("Reinstall v") + Flavor.VERSION);
                             installUpdateBtn.setOnClickListener(iv -> downloadAndInstall(finalDlUrl, installUpdateBtn, updateStatus));
@@ -487,7 +487,7 @@ public class MainActivity extends Activity {
             user.setSingleLine(true);
             authDetail.addView(user);
             EditText pass = new EditText(this);
-            pass.setHint(Settings.hasPassword(this) ? "New password (leave blank = unchanged)" : "Set password");
+            pass.setHint(Settings.hasPassword(this) ? tr("New password (leave blank = unchanged)") : tr("Set password"));
             pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             pass.setTextSize(15);
             pass.setSingleLine(true);
@@ -503,7 +503,7 @@ public class MainActivity extends Activity {
                 if (!pw.isEmpty()) Settings.setPassword(this, pw);
                 pass.setText(tr(""));
                 boolean ready = Settings.hasPassword(this);
-                st.setText(ready ? "✓ Saved" : "⚠ Password not set");
+                st.setText(ready ? tr("✓ Saved") : tr("⚠ Password not set"));
                 st.setTextColor(ready ? 0xFF2FB36B : 0xFFE5484D);
                 Toast.makeText(this, tr("Saved"), Toast.LENGTH_SHORT).show();
             });
@@ -698,7 +698,7 @@ public class MainActivity extends Activity {
         }
 
         boolean access = hasFileAccess();
-        permNote.setText(access ? "✓ All files access granted" : "Storage permission not granted. Web UI will not be able to browse folders.");
+        permNote.setText(access ? tr("✓ All files access granted") : tr("Storage permission not granted. Web UI will not be able to browse folders."));
         permBtn.setVisibility(access ? View.GONE : View.VISIBLE);
 
         if (bgStatus != null) {
