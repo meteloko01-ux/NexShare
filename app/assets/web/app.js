@@ -3813,9 +3813,24 @@ function DebridHub(body, win) {
   );
 
   // ---------- setup tab ----------
-  const apiBase = () => (State.tunnelUrl || location.origin) + '/rest/1.0/';
+  const apiBase = () => (State.tunnelUrl || lanBase()) + '/rest/1.0/';
   const apiKey = () => State.apiKey || '';
-  const lanBase = () => location.origin;
+  const isLoopbackOrigin = () => {
+    const h = (location.hostname || '').toLowerCase().replace(/^\\[|\\]$/g, '');
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  };
+  // If the dashboard itself was opened through localhost on the phone, never
+  // copy that origin into Nuvio: on the TV, 127.0.0.1 would point back to the TV.
+  // Use the phone's actual LAN address reported by /api/system instead.
+  const lanBase = () => {
+    if (!isLoopbackOrigin()) return location.origin;
+    const s = Stats.last || {};
+    const ip = (s.ip || '').trim();
+    if (ip && ip !== '127.0.0.1' && ip !== '::1') return `http://${ip}:${s.port || 8080}`;
+    const lan = (s.urls || []).find(u => u && u.kind === 'lan' && u.url);
+    if (lan) return String(lan.url).replace(/\\/+$/, '');
+    return `http://nexshare.local:${s.port || 8080}`;
+  };
 
   const code = (text) => el('div', { class: 'mono', style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '8px 10px', fontSize: '12px', wordBreak: 'break-all' } },
     el('span', { style: { flex: 1 }, text }),
@@ -3863,9 +3878,13 @@ function DebridHub(body, win) {
     (() => {
       const manifest = lanBase() + '/addon/' + apiKey() + '/manifest.json';
       const manifestTunnel = State.tunnelUrl ? State.tunnelUrl + '/addon/' + apiKey() + '/manifest.json' : '';
+      const loopbackNotice = isLoopbackOrigin()
+        ? el('div', { class: 'notice', style: { margin: '8px 0' }, text: 'O painel foi aberto por localhost. O NexShare usa automaticamente o IP LAN real do Redmi neste link; não use 127.0.0.1 na TV, pois esse endereço aponta para a própria TV.' })
+        : null;
       const testOut = el('div', { class: 'dim', style: { fontSize: '12px', marginTop: '6px' } });
       return el('div', { style: { fontSize: '13px', lineHeight: 1.7 } },
         el('p', { style: { margin: '0 0 8px' }, text: 'Este addon faz o Nuvio (e o Stremio) usar o celular como debrid: ele consulta somente o scraper configurado, e o torrent só entra no celular quando você toca no stream. O arquivo escolhido começa a baixar e toca na hora.' }),
+        loopbackNotice,
         code(manifest),
         manifestTunnel ? el('div', { style: { marginTop: '6px' } }, code(manifestTunnel)) : el('div', null),
         el('ol', { style: { margin: '8px 0 0', paddingLeft: '20px' } },
