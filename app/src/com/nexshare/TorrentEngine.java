@@ -621,22 +621,69 @@ public class TorrentEngine {
             long size = fs.fileSize(file);
             if (first < 0 || last < first || pieceLength <= 0 || size <= 0) return;
 
+            boolean isolate = t.fromAddon && t.ephemeral;
             long fileOffset = fs.fileOffset(file);
             long contiguous = Math.min(fileContiguous(t, file), size);
             long absoluteFrontier = Math.min(fileOffset + contiguous, fileOffset + size - 1);
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
 
-            // Prioritize up to 64 pieces ahead of the current playback frontier.
-            // The maintenance worker slides the bounded window every 700 ms.
-            // Avoid setPieceDeadline/setSequentialRange: those native calls were unstable
-            // with the bundled libtorrent4j 2.1.0-39 build.
-            int end = Math.min(last, frontier + 63);
+            // Bound addon look-ahead by bytes, not a fixed piece count. Piece sizes differ
+            // significantly between torrents. Keep 2..64 pieces to avoid tiny or huge windows.
+            int windowPieces = 64;
+            if (isolate) {
+                long wanted = (64L * 1024L * 1024L + pieceLength - 1L) / pieceLength;
+                windowPieces = (int) Math.max(2L, Math.min(64L, wanted));
+            }
+            int end = (int) Math.min((long) last, (long) frontier + windowPieces - 1L);
+
+            boolean needsIsolation = isolate && (!t.addonPieceIsolationReady
+                || t.addonPieceIsolationDirty || t.addonPieceIsolationFile != file);
+            // prioritizeFiles() applies asynchronously and resets all piece priorities.
+            // Check a piece outside the active window so a late native reset is detected
+            // on the next maintenance pass, rather than reopening the whole torrent.
+            if (isolate && !needsIsolation && last > end
+                    && h.piecePriority(last) != Priority.IGNORE) {
+                needsIsolation = true;
+            }
+
+            if (needsIsolation) {
+                int oldFile = t.addonPieceIsolationFile;
+                if (t.addonPieceIsolationReady && oldFile >= 0 && oldFile < fs.numFiles()
+                        && oldFile != file) {
+                    int oldFirst = fs.pieceIndexAtFile(oldFile);
+                    int oldLast = fs.lastPieceIndexAtFile(oldFile);
+                    for (int piece = oldFirst; piece <= oldLast; piece++) {
+                        h.piecePriority(piece, Priority.IGNORE);
+                    }
+                }
+                // The selected video's pieces start ignored; only the forward window below
+                // is released. This prevents the tail of a multi-GB file filling phone storage.
+                for (int piece = first; piece <= last; piece++) {
+                    h.piecePriority(piece, Priority.IGNORE);
+                }
+                t.addonPieceIsolationFile = file;
+                t.addonPieceIsolationReady = true;
+                t.addonPieceIsolationDirty = false;
+            }
+
+            // The maintenance worker slides this window every 700 ms. Completed pieces
+            // behind the frontier remain on disk; only the missing forward pieces are raised.
             for (int piece = frontier; piece <= end; piece++) {
                 if (!h.havePiece(piece) && h.piecePriority(piece) != Priority.TOP_PRIORITY) {
                     h.piecePriority(piece, Priority.TOP_PRIORITY);
                 }
             }
+
+            if (isolate) {
+                t.addonPieceWindowStart = frontier;
+                t.addonPieceWindowEnd = end;
+                t.addonPieceWindowPieces = end - frontier + 1;
+                t.addonPieceWindowBytes = Math.min(size,
+                    (long) t.addonPieceWindowPieces * (long) pieceLength);
+            }
+            // Avoid setPieceDeadline/setSequentialRange: those native calls were unstable
+            // with the bundled libtorrent4j 2.1.0-39 build.
         } catch (Throwable ignored) {
             // A priority update must never take down the torrent engine.
         }

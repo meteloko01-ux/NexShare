@@ -34,12 +34,29 @@ media file and start HLS/FFmpeg before Nuvio had chosen the source.
 - HLS shutdown waits for FFmpeg and its feeder thread before deleting the
   session directory. If the process does not exit, its files are preserved
   rather than racing a deletion.
+- The addon torrent's selected video is isolated to a 64 MiB piece-priority
+  window ahead of the contiguous frontier. Pieces outside that window are
+  ignored until playback advances; this rule applies only to temporary addon
+  playback, not ordinary Download Station torrents.
+- FFmpeg has a second 64 MiB output-ahead limit measured as completed/in-flight
+  HLS segment bytes generated minus HLS media bytes delivered to the TV. When
+  the TV falls behind, FFmpeg pauses its input feeder until segments are consumed.
+- The first HLS playlist request waits at most 8 seconds for a segment before
+  returning a reloadable EVENT playlist. The metadata wait in the addon route
+  remains capped at 7 seconds; this keeps the two sequential server-side waits
+  below Nuvio's manual first-frame deadline in the normal path.
+- The previous `EXT-X-ALLOW-CACHE` output tag was removed because LG documents
+  it as unsupported by the webOS native player:
+  https://webostv.developer.lge.com/develop/specifications/streaming-protocol-drm
 
 ## Diagnostic interpretation
 
-- Nuvio `curl 7` means the TCP connection could not be established; it is
-  separate from codec/FFmpeg errors. The phone server may have been
-  unavailable or unreachable for that request.
+- Nuvio Legacy 2.0.8's `escolha manual nao abriu em 25004 ms` is its
+  25-second first-frame watchdog (`FONTE_MANUAL_PRAZO_MS` in
+  `src/fontevolta.h`). It means the player did not report a first frame in
+  time; it is not an HTTP status and does not, by itself, prove that NexShare
+  lost the network connection. HLS bytes can be generated and delivered while
+  the TV decoder/player still has not produced its first frame.
 - WebOS `errorCode: 0 / No Error` acknowledges a webOS API call; it is not
   proof that the media pipeline produced frames.
 - Nuvio's “As fontes desta lista são P2P (torrent)” message is a source-filter
@@ -47,7 +64,8 @@ media file and start HLS/FFmpeg before Nuvio had chosen the source.
   filters. It is not a NexShare network error.
 - Torrent downloaded bytes are aggregate progress; FFmpeg can only consume
   verified bytes contiguous from offset zero. A high total download count
-  does not guarantee a large contiguous prefix.
+  does not guarantee a large contiguous prefix. The 64 MiB piece window is
+  intended to keep the next requested pieces near the file's readable frontier.
 
 ## Validation scope
 

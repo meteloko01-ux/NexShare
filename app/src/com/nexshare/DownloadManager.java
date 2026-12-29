@@ -58,6 +58,14 @@ public class DownloadManager {
         public volatile boolean awaitingSelection;
         /** Last real player request for a temporary addon-owned torrent. */
         public volatile long addonLastAccess;
+        /** Per-piece isolation is used only for temporary addon playback, never normal downloads. */
+        public volatile boolean addonPieceIsolationReady;
+        public volatile boolean addonPieceIsolationDirty;
+        public volatile int addonPieceIsolationFile = TorrentEngine.NO_STREAM;
+        public volatile int addonPieceWindowStart = -1;
+        public volatile int addonPieceWindowEnd = -1;
+        public volatile int addonPieceWindowPieces;
+        public volatile long addonPieceWindowBytes;
         volatile boolean stop;
         Thread thread;
 
@@ -81,6 +89,14 @@ public class DownloadManager {
                 if (hash != null) o.put("hash", hash);
                 if (fromAddon) o.put("fromAddon", true);
                 if (ephemeral) o.put("ephemeral", true);
+                if (fromAddon && ephemeral) {
+                    o.put("pieceIsolationReady", addonPieceIsolationReady);
+                    o.put("pieceWindowFile", addonPieceIsolationFile);
+                    o.put("pieceWindowStart", addonPieceWindowStart);
+                    o.put("pieceWindowEnd", addonPieceWindowEnd);
+                    o.put("pieceWindowPieces", addonPieceWindowPieces);
+                    o.put("pieceWindowBytes", addonPieceWindowBytes);
+                }
                 if (awaitingSelection) o.put("awaitingSelection", true);
                 if (selected != null) {
                     JSONArray sel = new JSONArray();
@@ -364,6 +380,10 @@ public class DownloadManager {
         /** Stable identity for a torrent/file pair; a shared pathname is not sufficient. */
         public String identityKey() {
             return (task.hash == null ? task.id : task.hash) + ":" + task.id + ":" + index + ":" + size;
+        }
+
+        public boolean isAddonEphemeral() {
+            return task.fromAddon && task.ephemeral;
         }
 
         public String status() {

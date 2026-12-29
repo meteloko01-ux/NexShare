@@ -163,9 +163,13 @@ supplied), and starts playback. New addon-only torrents
 are metadata-only before libtorrent registers them and use isolated temporary storage. Active
 player requests renew a two-minute lease; abandoned addon playback tasks are stopped and
 cleaned up after HLS/FFmpeg has exited. Existing user downloads and the manual
-`/addon/<key>/files` picker flow are not auto-deleted. The HLS path feeds FFmpeg only bytes
-verified contiguous from the start of the selected file; total torrent progress can therefore
-be higher than the amount immediately playable. `/addon/<key>/error` answers JSON (not 404)
+`/addon/<key>/files` picker flow are not auto-deleted. For temporary addon playback, libtorrent now downloads only a 64 MiB piece window ahead
+of the contiguous frontier; FFmpeg is also held when generated HLS data is 64 MiB ahead
+of what the TV has consumed. This prevents the phone downloading/segmenting the full movie
+far ahead of playback. The HLS path feeds FFmpeg only bytes verified contiguous from the
+start of the selected file; total torrent progress can therefore be higher than the amount
+immediately playable. Normal Download Station torrents are not subject to this addon-only
+window or HLS back-pressure. `/addon/<key>/error` answers JSON (not 404)
 when a player probes it after a failure, the manifest/stream endpoints send CORS headers,
 and the web UI is `noindex`, so search engines do not list the tunnel. The **Testar addon**
 button (`/api/addon/test`) checks whether the phone can reach the configured scraper. See

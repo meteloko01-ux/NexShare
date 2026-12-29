@@ -817,7 +817,11 @@ public class WebApi implements HttpServer.Handler {
             String playlist = LiveHls.playlistText(session);
             // Several TV clients reject an empty EVENT playlist. Wait for a completed first
             // segment while the torrent feeder and FFmpeg continue independently.
-            long startupDeadline = System.currentTimeMillis() + 20_000L;
+            // Nuvio Legacy 2.0.8 has a 25 s manual first-frame watchdog that starts
+            // when the source is chosen. Metadata can use up to 7 s before this HLS
+            // request arrives, so do not block another 20 s here before returning a
+            // reloadable EVENT playlist to AVPlay.
+            long startupDeadline = System.currentTimeMillis() + 8_000L;
             while (playlist == null && session.processAlive()
                     && System.currentTimeMillis() < startupDeadline) {
                 try { Thread.sleep(200L); }
@@ -3768,17 +3772,31 @@ public class WebApi implements HttpServer.Handler {
         put(out, "sourceLength", lastAddonSourceLength);
         put(out, "sourceExists", lastAddonSourceExists);
         if (activeTask != null) {
+            put(out, "torrentPieceIsolation", activeTask.addonPieceIsolationReady);
+            put(out, "torrentPieceWindowFile", activeTask.addonPieceIsolationFile);
+            put(out, "torrentPieceWindowStart", activeTask.addonPieceWindowStart);
+            put(out, "torrentPieceWindowEnd", activeTask.addonPieceWindowEnd);
+            put(out, "torrentPieceWindowPieces", activeTask.addonPieceWindowPieces);
+            put(out, "torrentPieceWindowBytes", activeTask.addonPieceWindowBytes);
             put(out, "torrentSpeed", activeTask.speed);
             put(out, "torrentUploadSpeed", activeTask.upSpeed);
             put(out, "torrentPeers", activeTask.peers);
             put(out, "torrentSeeds", activeTask.seeds);
         } else {
+            put(out, "torrentPieceIsolation", false);
+            put(out, "torrentPieceWindowFile", -1);
+            put(out, "torrentPieceWindowStart", -1);
+            put(out, "torrentPieceWindowEnd", -1);
+            put(out, "torrentPieceWindowPieces", 0);
+            put(out, "torrentPieceWindowBytes", 0);
             put(out, "torrentSpeed", 0);
             put(out, "torrentUploadSpeed", 0);
             put(out, "torrentPeers", 0);
             put(out, "torrentSeeds", 0);
         }
         if (hls != null) {
+            put(out, "ffmpegAheadBytes", hls.aheadBytes());
+            put(out, "ffmpegAheadLimitBytes", LiveHls.ADDON_AHEAD_LIMIT_BYTES);
             put(out, "ffmpegState", hls.state);
             put(out, "ffmpegError", hls.errorTail());
             put(out, "ffmpegInputBytes", hls.inputBytes());
@@ -3789,6 +3807,8 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsHttpBytesSent", hls.httpBytesSent());
             put(out, "hlsProcessAlive", hls.processAlive());
         } else {
+            put(out, "ffmpegAheadBytes", 0);
+            put(out, "ffmpegAheadLimitBytes", LiveHls.ADDON_AHEAD_LIMIT_BYTES);
             put(out, "ffmpegState", LiveRemux.lastState());
             put(out, "ffmpegError", LiveRemux.lastError());
             put(out, "ffmpegInputBytes", LiveRemux.lastInputBytes());

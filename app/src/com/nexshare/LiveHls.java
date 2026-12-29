@@ -31,6 +31,8 @@ public final class LiveHls {
     private static final String TAG = "NexShareHls";
     private static final long IDLE_MS = 5 * 60_000L;
     private static final long SOURCE_WAIT_MS = 120_000L;
+    /** Limit how much addon HLS video FFmpeg can generate beyond what the TV consumed. */
+    public static final long ADDON_AHEAD_LIMIT_BYTES = 64L * 1024L * 1024L;
     private static final int TARGET_DURATION = 6;
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
     private static final AtomicInteger STARTING = new AtomicInteger();
@@ -83,12 +85,18 @@ public final class LiveHls {
             long total = 0;
             File[] files = dir.listFiles();
             if (files != null) for (File file : files) {
-                if (file.isFile() && file.getName().endsWith(".ts")) {
+                if (file.isFile() && (file.getName().endsWith(".ts")
+                        || file.getName().endsWith(".ts.tmp"))) {
                     long len = file.length();
                     if (len > 0) total += len;
                 }
             }
             return total;
+        }
+
+        /** Generated media that the TV has not consumed yet (retries are counted as sent). */
+        public long aheadBytes() {
+            return Math.max(0L, generatedBytes() - httpBytesSent());
         }
         public int generatedSegments() {
             int total = 0;
@@ -209,7 +217,7 @@ public final class LiveHls {
                 cmd.add("-hls_list_size"); cmd.add("0");
                 cmd.add("-hls_playlist_type"); cmd.add("event");
                 cmd.add("-hls_flags"); cmd.add("temp_file");
-                cmd.add("-hls_allow_cache"); cmd.add("0");
+                // Do not emit EXT-X-ALLOW-CACHE: webOS TV's native player does not support it.
                 cmd.add("-hls_segment_filename");
                 cmd.add(new File(dir, "seg%06d.ts").getAbsolutePath());
                 cmd.add("-f"); cmd.add("hls");
@@ -440,9 +448,32 @@ public final class LiveHls {
         try (RandomAccessFile raf = new RandomAccessFile(source, "r");
              OutputStream input = process.getOutputStream()) {
             long pos = 0;
+            long aheadCached = 0;
+            long nextAheadCheck = 0;
             byte[] buffer = new byte[64 * 1024];
             while (!Thread.currentThread().isInterrupted() && !session.closed
                     && process.isAlive() && pos < size) {
+                // A torrent may download at 9 MB/s while the TV consumes HLS much more slowly.
+                // Hold FFmpeg at a bounded live window rather than filling the phone with the
+                // entire movie before the player has requested those segments.
+                if (ref != null && ref.isAddonEphemeral()) {
+                    long now = System.currentTimeMillis();
+                    if (now >= nextAheadCheck) {
+                        aheadCached = session.aheadBytes();
+                        nextAheadCheck = now + 150L;
+                    }
+                    if (aheadCached >= ADDON_AHEAD_LIMIT_BYTES) {
+                        session.state = "FFmpeg aguardando a TV consumir HLS ("
+                            + aheadCached + "/" + ADDON_AHEAD_LIMIT_BYTES + " bytes)";
+                        try { Thread.sleep(120L); }
+                        catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        nextAheadCheck = 0;
+                        continue;
+                    }
+                }
                 long available = ref != null
                     ? Math.min(ref.contiguous(), size)
                     : Math.min(source.length(), size);
