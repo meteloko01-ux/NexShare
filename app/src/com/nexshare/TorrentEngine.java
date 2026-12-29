@@ -173,8 +173,6 @@ public class TorrentEngine {
                 // between session.download() and the pause.
                 session.download(ti, dir, null, null, null, metadataFlags());
             }
-        } catch (IOException e) {
-            throw e;
         } catch (Throwable e) {
             throw new IOException("invalid torrent: " + e.getMessage());
         }
