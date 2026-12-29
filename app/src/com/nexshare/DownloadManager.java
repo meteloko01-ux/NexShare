@@ -316,6 +316,7 @@ public class DownloadManager {
         // Check the exact relative file path against every candidate instead of stopping at
         // the first task with the same destination, or we may stream another task's sparse/
         // partially-written file and feed invalid bytes to FFmpeg.
+        StreamRef match = null;
         for (Task candidate : snapshot) {
             if (!"torrent".equals(candidate.type) || candidate.dest == null) continue;
             String base = new File(candidate.dest).getAbsolutePath();
@@ -328,9 +329,13 @@ public class DownloadManager {
             if (idx >= files.size()) continue;
             long size = files.get(idx).optLong("size", 0);
             if (size <= 0) continue;
-            return new StreamRef(te, candidate, idx, size);
+            // The same absolute file path can exist in two torrents sharing a destination.
+            // In that case ownership is ambiguous; fail safely instead of streaming bytes
+            // while another torrent may be writing the same path.
+            if (match != null) return null;
+            match = new StreamRef(te, candidate, idx, size);
         }
-        return null;
+        return match;
     }
 
     public synchronized Task getTask(String id) {

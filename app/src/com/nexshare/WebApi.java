@@ -650,6 +650,11 @@ public class WebApi implements HttpServer.Handler {
 
     private void live(HttpServer.Request req, HttpServer.Response res, File f) throws IOException {
         DownloadManager.StreamRef stream = DownloadManager.get(ctx).locateTorrentFile(f);
+        live(req, res, f, stream);
+    }
+
+    private void live(HttpServer.Request req, HttpServer.Response res, File f,
+                      DownloadManager.StreamRef stream) throws IOException {
         if (!f.isFile() && stream != null) {
             long until = System.currentTimeMillis() + 5000;
             while (!f.isFile() && System.currentTimeMillis() < until) {
@@ -905,13 +910,15 @@ public class WebApi implements HttpServer.Handler {
     }
 
     private void file(HttpServer.Request req, HttpServer.Response res, File f) throws IOException {
-        // A torrent file may not have been created on disk yet when the player asks for it.
-        // Find its torrent metadata first so the expected size is known even before the first
-        // piece arrives, otherwise the browser receives a zero-length video and gives up.
-        boolean attach = "1".equals(req.param("dl")) || "1".equals(req.param("attach"));
-        // attach=1 downloads a torrent through the same awaited-piece stream as playback.
-        // dl=1 is a plain file download and deliberately bypasses torrent streaming.
         DownloadManager.StreamRef stream = "1".equals(req.param("dl")) ? null : DownloadManager.get(ctx).locateTorrentFile(f);
+        file(req, res, f, stream);
+    }
+
+    private void file(HttpServer.Request req, HttpServer.Response res, File f,
+                      DownloadManager.StreamRef stream) throws IOException {
+        // A torrent file may not have been created on disk yet when the player asks for it.
+        // attach=1 downloads through the same awaited-piece stream; dl=1 is plain file mode.
+        boolean attach = "1".equals(req.param("dl")) || "1".equals(req.param("attach"));
         if (!f.isFile() && stream != null) {
             long until = System.currentTimeMillis() + 5000;
             while (!f.isFile() && System.currentTimeMillis() < until) {
@@ -3901,22 +3908,30 @@ public class WebApi implements HttpServer.Handler {
         while (!source.isFile() && System.currentTimeMillis() < fileDeadline) {
             try { Thread.sleep(200); } catch (InterruptedException e) { break; }
         }
-        // libtorrent creates the .part/file immediately, often before the first piece is
-        // written. Starting ffmpeg on that zero-byte file gives the player an empty 200
-        // response (Nuvio: "conteúdo inválido"). Wait for a first byte as well.
+        // The file may be preallocated/sparse while its torrent is still downloading.
+        // Never treat its current physical length as a complete local file: that sends only
+        // the first few seconds and closes FFmpeg at the end of the current partial file.
+        // Require an unambiguous StreamRef and keep that exact reference for the whole stream.
         DownloadManager.StreamRef earlyStream = dm.locateTorrentFile(source);
+        long refDeadline = System.currentTimeMillis() + 5000;
+        while (earlyStream == null && System.currentTimeMillis() < refDeadline) {
+            try { Thread.sleep(150); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            earlyStream = dm.locateTorrentFile(source);
+        }
         lastAddonSourceExists = source.isFile();
         lastAddonSourceLength = source.isFile() ? source.length() : 0;
         lastAddonFileBytes = earlyStream != null ? earlyStream.downloaded() : 0;
         lastAddonContiguousBytes = earlyStream != null ? earlyStream.contiguous() : 0;
         lastAddonTorrentBytes = t.done;
         lastAddonTaskStatus = t.status == null ? "" : t.status;
-        long dataDeadline = System.currentTimeMillis() + 15_000;
-        while (source.isFile() && source.length() == 0
-                && (earlyStream == null || earlyStream.downloaded() == 0)
-                && System.currentTimeMillis() < dataDeadline) {
-            try { Thread.sleep(200); } catch (InterruptedException e) { break; }
-            earlyStream = dm.locateTorrentFile(source);
+        if (earlyStream == null) {
+            lastAddonStatus = "Arquivo nao associado a um unico torrent";
+            lastAddonError = "nao foi possivel identificar o torrent dono do arquivo; envio parcial bloqueado";
+            res.error(503, lastAddonError);
+            return;
         }
         lastAddonFile = rel;
         lastAddonMediaType = rel;
@@ -3924,9 +3939,9 @@ public class WebApi implements HttpServer.Handler {
         lastAddonConversion = convert;
         lastAddonStatus = convert ? "Convertendo arquivo com FFmpeg" : "Preparando envio direto do arquivo";
         if (convert) {
-            live(req, res, source);
+            live(req, res, source, earlyStream);
         } else {
-            file(req, res, source);
+            file(req, res, source, earlyStream);
         }
     }
 
