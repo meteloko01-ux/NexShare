@@ -95,6 +95,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NexShare-v1.10.51-security-test
-          path: dist/NexShare-v1.10.50.apk
+          path: dist/NexShare-v1.10.51.apk
           if-no-files-found: error
           retention-days: 7
