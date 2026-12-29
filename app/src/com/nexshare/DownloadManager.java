@@ -523,7 +523,7 @@ public class DownloadManager {
         }
         for (String id : expired) {
             LiveHls.stopForTask(id);
-            remove(id, true);
+            if (!LiveHls.hasSessionForTask(id)) remove(id, true);
         }
     }
 

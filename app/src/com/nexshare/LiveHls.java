@@ -161,7 +161,14 @@ public final class LiveHls {
             String key = source.getAbsolutePath() + "|" + refKey;
             synchronized (LiveHls.class) {
                 for (Session existing : SESSIONS.values()) {
-                    if (key.equals(existing.key) && !existing.closed && existing.processAlive()) {
+                    if (!key.equals(existing.key)) continue;
+                    boolean nativeAlive;
+                    try { nativeAlive = existing.process.isAlive(); }
+                    catch (Throwable ignored) { nativeAlive = false; }
+                    if (nativeAlive && existing.closed) {
+                        throw new IOException("A sessão HLS anterior ainda está encerrando");
+                    }
+                    if (nativeAlive) {
                         existing.touch();
                         return existing;
                     }
@@ -383,13 +390,16 @@ public final class LiveHls {
             }
         } else {
             Log.w(TAG, "FFmpeg ainda ativo após encerramento; cache preservado para evitar corrida de escrita");
+            // Keep a retry handle. The maintenance worker will try again before releasing
+            // the torrent or deleting the directory.
+            SESSIONS.put(session.id, session);
         }
     }
 
-    private static boolean hasSessionForTask(String taskId) {
+    public static boolean hasSessionForTask(String taskId) {
         if (taskId == null) return false;
         for (Session other : SESSIONS.values()) {
-            if (!other.closed && other.ref != null && taskId.equals(other.ref.taskId())) return true;
+            if (other.ref != null && taskId.equals(other.ref.taskId())) return true;
         }
         return false;
     }
