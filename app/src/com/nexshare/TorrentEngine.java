@@ -593,6 +593,8 @@ public class TorrentEngine {
                 if (want != null && !want[i]) prios[i] = Priority.IGNORE;
                 else prios[i] = Priority.DEFAULT;
             }
+            // File-priority changes reset piece priorities; the playback window must be rebuilt.
+            if (t.fromAddon && t.ephemeral) t.addonPieceIsolationDirty = true;
             h.prioritizeFiles(prios);
             t.prioApplied = true;
             t.selectionApplied = true;
