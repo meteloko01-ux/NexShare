@@ -633,21 +633,20 @@ public class MainActivity extends Activity {
         }
         if (davHint != null) {
             String mode = Settings.authMode(this);
-            String ipOrHost = (ip != null ? ip.getHostAddress() : MdnsResponder.HOST) + ":" + ServerService.PORT;
             String phoneIp = ip != null ? ip.getHostAddress() : MdnsResponder.HOST;
             if (Settings.MODE_PASSWORD.equals(mode)) {
                 String u = Settings.username(this);
                 davHint.setText("pt-BR".equals(Settings.uiLanguage(this))
-                    ? "WebDAV: Usuário: " + u + " | Senha: (senha configurada)\\nSem computador: map-drive.ps1 -PhoneIP " + phoneIp + " -Key <API key>"
-                    : "WebDAV: User: " + u + " | Password: (configured password)\\nNo PC: map-drive.ps1 -PhoneIP " + phoneIp + " -Key <API key>");
+                    ? "WebDAV: Usuário: " + u + " | Senha: (senha configurada)\nSem computador: map-drive.ps1 -PhoneIP " + phoneIp + " -Key <API key>"
+                    : "WebDAV: User: " + u + " | Password: (configured password)\nNo PC: map-drive.ps1 -PhoneIP " + phoneIp + " -Key <API key>");
             } else if (Settings.MODE_PIN.equals(mode)) {
                 davHint.setText("pt-BR".equals(Settings.uiLanguage(this))
-                    ? "WebDAV: Usuário: nexshare | Senha: PIN (" + Settings.pin(this) + ")\\nSem computador: map-drive.ps1 -PhoneIP " + phoneIp + " -Pin " + Settings.pin(this)
-                    : "WebDAV: User: nexshare | Password: PIN (" + Settings.pin(this) + ")\\nNo PC: map-drive.ps1 -PhoneIP " + phoneIp + " -Pin " + Settings.pin(this));
+                    ? "WebDAV: Usuário: nexshare | Senha: PIN (" + Settings.pin(this) + ")\nSem computador: map-drive.ps1 -PhoneIP " + phoneIp + " -Pin " + Settings.pin(this)
+                    : "WebDAV: User: nexshare | Password: PIN (" + Settings.pin(this) + ")\nNo PC: map-drive.ps1 -PhoneIP " + phoneIp + " -Pin " + Settings.pin(this));
             } else {
                 davHint.setText("pt-BR".equals(Settings.uiLanguage(this))
-                    ? "WebDAV: Sem login (acesso anônimo na rede local)\\nSem computador: map-drive.ps1 -PhoneIP " + phoneIp
-                    : "WebDAV: No login required (anonymous LAN access)\\nNo PC: map-drive.ps1 -PhoneIP " + phoneIp);
+                    ? "WebDAV: Sem login (acesso anônimo na rede local)\nSem computador: map-drive.ps1 -PhoneIP " + phoneIp
+                    : "WebDAV: No login required (anonymous LAN access)\nNo PC: map-drive.ps1 -PhoneIP " + phoneIp);
             }
             davHint.setAlpha(davOn && on ? 1f : 0.4f);
         }
