@@ -27,6 +27,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -50,6 +51,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -79,6 +81,7 @@ public class WebApi implements HttpServer.Handler {
 
     // Live visibility for Nuvio requests handled by this phone.
     private final AtomicInteger activeAddonStreams = new AtomicInteger();
+    private final AtomicLong addonBytesSentTotal = new AtomicLong();
     private volatile long lastAddonRequestAt;
     private volatile long lastAddonRequestEndedAt;
     private volatile String lastAddonHash = "";
@@ -659,7 +662,7 @@ public class WebApi implements HttpServer.Handler {
         res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
         res.header("Accept-Ranges", "none");
         res.header("Content-Disposition", "inline");
-        OutputStream out = res.begin(200, "video/mp4", -1);
+        OutputStream out = trackAddonOutput(req, res.begin(200, "video/mp4", -1));
         if ("HEAD".equals(req.method)) return;
         // Keep the auto-updater away while this long-lived fallback stream is open.
         TransferTracker.onTransferStart();
@@ -871,6 +874,21 @@ public class WebApi implements HttpServer.Handler {
         }
     }
 
+    /** Counts media bytes actually written to responses opened through this addon's URLs. */
+    private OutputStream trackAddonOutput(HttpServer.Request req, OutputStream raw) {
+        if (req == null || req.path == null || !req.path.startsWith("/addon/")) return raw;
+        return new FilterOutputStream(raw) {
+            @Override public void write(int b) throws IOException {
+                out.write(b);
+                addonBytesSentTotal.incrementAndGet();
+            }
+            @Override public void write(byte[] b, int off, int len) throws IOException {
+                out.write(b, off, len);
+                addonBytesSentTotal.addAndGet(len);
+            }
+        };
+    }
+
     private void file(HttpServer.Request req, HttpServer.Response res) throws IOException {
         file(req, res, resolvePlayer(req.param("path")));
     }
@@ -927,7 +945,7 @@ public class WebApi implements HttpServer.Handler {
         res.header("Content-Disposition", disp + "; filename*=UTF-8''" + URLEncoder.encode(f.getName(), "UTF-8").replace("+", "%20"));
         if (partial) res.header("Content-Range", "bytes " + start + "-" + end + "/" + len);
         long count = end - start + 1;
-        OutputStream out = res.begin(partial ? 206 : 200, fmime, Math.max(count, 0));
+        OutputStream out = trackAddonOutput(req, res.begin(partial ? 206 : 200, fmime, Math.max(count, 0)));
         if ("HEAD".equals(req.method) || len == 0) return;
         TransferTracker.onTransferStart();
         try {
@@ -957,14 +975,16 @@ public class WebApi implements HttpServer.Handler {
     private void pumpFile(InputStream in, OutputStream out, long start, long count, DownloadManager.StreamRef ref) throws IOException {
         long pos = start;
         long left = count;
-        if (ref != null && ref.downloaded() - start >= count) ref = null; // whole range already on disk
-        long avail = ref == null ? Long.MAX_VALUE : ref.downloaded();
+        // fileDownloaded() is an aggregate across pieces and can include holes. For playback
+        // from a byte offset, only contiguous bytes from the beginning of the file are safe.
+        if (ref != null && ref.contiguous() - start >= count) ref = null;
+        long avail = ref == null ? Long.MAX_VALUE : ref.contiguous();
         long stalledSince = 0;
         byte[] buf = new byte[65536];
         while (left > 0) {
             int want = buf.length;
             if (ref != null) {
-                long now = ref.downloaded();
+                long now = ref.contiguous();
                 if (now > avail) { avail = now; stalledSince = 0; }
                 long ready = avail - pos;
                 if (ready <= 0) {
@@ -3589,6 +3609,7 @@ public class WebApi implements HttpServer.Handler {
     private void addonActivity(HttpServer.Response res) throws IOException {
         JSONObject out = new JSONObject();
         put(out, "activeStreams", activeAddonStreams.get());
+        put(out, "bytesSentTotal", addonBytesSentTotal.get());
         put(out, "lastRequestAt", lastAddonRequestAt);
         put(out, "lastRequestEndedAt", lastAddonRequestEndedAt);
         put(out, "lastHash", lastAddonHash);
@@ -3774,6 +3795,11 @@ public class WebApi implements HttpServer.Handler {
         dm.save();
         String rel = files.get(idx).optString("path", "");
         String path = files.get(idx).optString("fullPath", "");
+        if (t.name == null || t.name.trim().isEmpty() || "magnet".equalsIgnoreCase(t.name)) {
+            String displayName = new File(rel).getName();
+            if (!displayName.isEmpty()) t.name = displayName;
+        }
+        dm.save();
         if (path.isEmpty()) path = new File(t.dest, rel).getAbsolutePath();
         // Serve the media from this same request instead of redirecting to /api/live or
         // /api/file. Nuvio/libmpv is happier with one stable media URL, and removing the

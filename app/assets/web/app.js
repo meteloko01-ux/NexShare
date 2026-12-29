@@ -4054,6 +4054,7 @@ function DebridHub(body, win) {
       const r = await api('addon/activity');
       const lines = [];
       lines.push('Conexoes de reproducao abertas no NexShare: ' + (r.activeStreams || 0));
+      lines.push('Dados enviados pelos streams do addon (acumulado): ' + fmtSize(r.bytesSentTotal || 0));
       lines.push('Ultimo pedido: ' + (r.lastRequestAt ? new Date(r.lastRequestAt).toLocaleString() : 'nenhum'));
       lines.push('Estado do ultimo pedido: ' + (r.lastStatus || 'sem informacao'));
       if (r.lastFile) lines.push('Arquivo enviado: ' + r.lastFile);
@@ -4074,6 +4075,8 @@ function DebridHub(body, win) {
             t.status === 'seeding' ? 'Completo / semeando' : t.status);
           lines.push('');
           lines.push(t.name || 'Torrent sem nome');
+          if (t.dest) lines.push('Pasta no celular: ' + t.dest);
+          if (t.hash) lines.push('InfoHash do torrent: ' + t.hash);
           lines.push('Estado: ' + state + (t.streaming ? ' · arquivo de video selecionado' : ''));
           lines.push('Recebido: ' + fmtSize(t.done || 0) + ' / ' + (t.total > 0 ? fmtSize(t.total) : 'tamanho pendente') + ' (' + pct.toFixed(1) + '%)');
           lines.push('Velocidade: ↓ ' + fmtRate(t.speed || 0) + ' · ↑ ' + fmtRate(t.upSpeed || 0));
