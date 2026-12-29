@@ -4093,6 +4093,12 @@ public class WebApi implements HttpServer.Handler {
         res.begin(302, "text/plain", 0);
     }
 
+    /** Containers for which Nuvio needs the phone-side remux/HLS pipeline. */
+    private static boolean addonNeedsConversion(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return !(n.endsWith(".mp4") || n.endsWith(".m4v") || n.endsWith(".webm"));
+    }
+
     /** Diagnostic used by the web setup page: can the phone reach the scraper? */
     private void addonTest(HttpServer.Request req, HttpServer.Response res) throws IOException {
         String id = req.param("id");
