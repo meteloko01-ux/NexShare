@@ -56,6 +56,8 @@ public class DownloadManager {
          * Nothing is downloaded while this is true and selected is still null.
          */
         public volatile boolean awaitingSelection;
+        /** Last real player request for a temporary addon-owned torrent. */
+        public volatile long addonLastAccess;
         volatile boolean stop;
         Thread thread;
 
@@ -254,6 +256,48 @@ public class DownloadManager {
         return t;
     }
 
+    /**
+     * Creates an addon playback torrent with metadata-only and ephemeral flags set
+     * before libtorrent registers the handle. It is never written to downloads.json.
+     */
+    public synchronized Task addAddonTorrent(String magnet) throws IOException {
+        if (magnet == null || !magnet.startsWith("magnet:")) {
+            throw new IOException("magnet de addon invalido");
+        }
+        TorrentEngine engine = torrents();
+        String knownHash = engine.hashOf(magnet, null);
+        if (knownHash != null) {
+            Task existing = findByHash(knownHash);
+            if (existing != null) {
+                existing.reused = true;
+                return existing;
+            }
+        }
+
+        File base = playerDir();
+        Task task = newTask("torrent", magnet, base);
+        File targetDir = ephemeralSessionDir(task);
+        task.dest = targetDir.getAbsolutePath();
+        task.name = magnetName(magnet);
+        task.status = "metadata";
+        task.fromAddon = true;
+        task.ephemeral = true;
+        task.awaitingSelection = true;
+        task.addonLastAccess = System.currentTimeMillis();
+
+        try {
+            // Magnets are registered with DEFAULT_DONT_DOWNLOAD by TorrentEngine.add().
+            engine.add(task, magnet, null, targetDir);
+        } catch (IOException e) {
+            try { engine.remove(task, false); } catch (Throwable ignored) { }
+            deleteTree(targetDir);
+            throw e;
+        }
+        tasks.put(task.id, task);
+        save();
+        return task;
+    }
+
     /** Reference to a file that is currently being streamed from a torrent. */
     public static class StreamRef {
         private final TorrentEngine engine;
@@ -298,6 +342,17 @@ public class DownloadManager {
             return size;
         }
 
+        /** Refreshes the lease only while an actual player request is using the stream. */
+        public void touch() {
+            if (task.fromAddon && task.ephemeral) task.addonLastAccess = System.currentTimeMillis();
+        }
+
+        public String taskId() { return task.id; }
+
+        public void releaseIfEphemeral() {
+            DownloadManager.releaseEphemeralAddonTask(task);
+        }
+
         /** Complete means all bytes from offset zero are verified and readable. */
         public boolean complete() {
             return size <= 0 || contiguous(true) >= size;
@@ -310,6 +365,17 @@ public class DownloadManager {
 
         public String status() {
             return task.status == null ? "" : task.status;
+        }
+    }
+
+    public static void releaseEphemeralAddonTask(Task task) {
+        DownloadManager manager = instance;
+        if (manager != null && task != null) manager.releaseEphemeralAddonTaskInternal(task);
+    }
+
+    private synchronized void releaseEphemeralAddonTaskInternal(Task task) {
+        if (task != null && tasks.get(task.id) == task && task.fromAddon && task.ephemeral) {
+            remove(task.id, true);
         }
     }
 
@@ -434,8 +500,30 @@ public class DownloadManager {
                         snapshot = new ArrayList<>(tasks.values());
                     }
                     try { engine.refresh(snapshot); } catch (Throwable ignored) { }
+                    try { cleanupExpiredAddonStreams(snapshot); } catch (Throwable ignored) { }
                 }, 300L, 700L, TimeUnit.MILLISECONDS);
             }
+        }
+    }
+
+    /**
+     * Expire only addon-owned ephemeral playback tasks after two minutes without
+     * a real player request. Stop dependent HLS/FFmpeg before deleting their files.
+     * Persistent downloads and the explicit file-picker flow are excluded.
+     */
+    private void cleanupExpiredAddonStreams(List<Task> snapshot) {
+        long now = System.currentTimeMillis();
+        List<String> expired = new ArrayList<>();
+        synchronized (this) {
+            for (Task task : snapshot) {
+                if (task == null || tasks.get(task.id) != task) continue;
+                if (!task.fromAddon || !task.ephemeral || task.addonLastAccess <= 0) continue;
+                if (now - task.addonLastAccess >= 120_000L) expired.add(task.id);
+            }
+        }
+        for (String id : expired) {
+            LiveHls.stopForTask(id);
+            remove(id, true);
         }
     }
 

@@ -351,11 +351,55 @@ public final class LiveHls {
         if (session == null) return;
         session.closed = true;
         session.state = "Sessão HLS encerrada";
+
+        Thread feeder = session.feeder;
+        if (feeder != null) feeder.interrupt();
         try { session.process.destroy(); } catch (Throwable ignored) { }
-        if (session.feeder != null) session.feeder.interrupt();
-        try { session.process.waitFor(500L, java.util.concurrent.TimeUnit.MILLISECONDS); }
-        catch (Throwable ignored) { }
-        deleteTree(session.dir);
+
+        boolean stopped = false;
+        try {
+            stopped = session.process.waitFor(1500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) { }
+        if (!stopped) {
+            // Reflection keeps compatibility with older Android Process implementations.
+            try { Process.class.getMethod("destroyForcibly").invoke(session.process); }
+            catch (Throwable ignored) { }
+            try {
+                stopped = session.process.waitFor(1500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) { }
+        }
+        if (feeder != null) {
+            try { feeder.join(1000L); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+
+        boolean alive;
+        try { alive = session.process.isAlive(); }
+        catch (Throwable ignored) { alive = !stopped; }
+        if (stopped || !alive) {
+            deleteTree(session.dir);
+            if (session.ref != null && !hasSessionForTask(session.ref.taskId())) {
+                session.ref.releaseIfEphemeral();
+            }
+        } else {
+            Log.w(TAG, "FFmpeg ainda ativo após encerramento; cache preservado para evitar corrida de escrita");
+        }
+    }
+
+    private static boolean hasSessionForTask(String taskId) {
+        if (taskId == null) return false;
+        for (Session other : SESSIONS.values()) {
+            if (!other.closed && other.ref != null && taskId.equals(other.ref.taskId())) return true;
+        }
+        return false;
+    }
+
+    /** Stops every HLS session backed by one temporary addon torrent. */
+    public static void stopForTask(String taskId) {
+        if (taskId == null) return;
+        for (Session session : new ArrayList<>(SESSIONS.values())) {
+            if (session.ref != null && taskId.equals(session.ref.taskId())) stop(session.id);
+        }
     }
 
     public static void stopAll() {

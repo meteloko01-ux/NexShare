@@ -93,6 +93,8 @@ public class WebApi implements HttpServer.Handler {
     private final AtomicInteger activeAddonStreams = new AtomicInteger();
     private final AtomicLong addonBytesSentTotal = new AtomicLong();
     private final AtomicLong addonBytesSentThisRequest = new AtomicLong();
+    private final AtomicLong addonProbeRequests = new AtomicLong();
+    private volatile long lastAddonProbeAt;
     private volatile long lastAddonRequestAt;
     private volatile long lastAddonRequestEndedAt;
     private volatile String lastAddonHash = "";
@@ -804,6 +806,7 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
         session.touch();
+        if (session.ref != null) session.ref.touch();
         String name = req.param("file");
         if (name == null || name.isEmpty()) name = "index.m3u8";
 
@@ -991,6 +994,7 @@ public class WebApi implements HttpServer.Handler {
 
     private void file(HttpServer.Request req, HttpServer.Response res, File f,
                       DownloadManager.StreamRef stream) throws IOException {
+        if (stream != null) stream.touch();
         // A torrent file may not have been created on disk yet when the player asks for it.
         // attach=1 downloads through the same awaited-piece stream; dl=1 is plain file mode.
         boolean attach = "1".equals(req.param("dl")) || "1".equals(req.param("attach"));
@@ -1075,6 +1079,7 @@ public class WebApi implements HttpServer.Handler {
         long stalledSince = 0;
         byte[] buf = new byte[65536];
         while (left > 0) {
+            if (ref != null) ref.touch();
             int want = buf.length;
             if (ref != null) {
                 long now = ref.contiguous();
@@ -3735,6 +3740,8 @@ public class WebApi implements HttpServer.Handler {
         }
         JSONObject out = new JSONObject();
         put(out, "activeStreams", activeAddonStreams.get() + LiveHls.activeSessions());
+        put(out, "probeRequests", addonProbeRequests.get());
+        put(out, "lastProbeAt", lastAddonProbeAt);
         put(out, "bytesSentTotal", addonBytesSentTotal.get());
         put(out, "bytesSentThisRequest", hls != null
             ? hls.httpBytesSent() : addonBytesSentThisRequest.get());
@@ -3870,6 +3877,35 @@ public class WebApi implements HttpServer.Handler {
         res.begin(302, null, 0);
     }
 
+    /** Nuvio 2.0.8 validates candidate URLs with GET Range: bytes=0-63. */
+    private static boolean isAddonSourceProbe(HttpServer.Request req) {
+        if (req == null) return false;
+        if ("HEAD".equalsIgnoreCase(req.method)) return true;
+        String range = req.header("range");
+        return "GET".equalsIgnoreCase(req.method)
+            && range != null && "bytes=0-63".equalsIgnoreCase(range.trim());
+    }
+
+    /**
+     * Reply to a source probe without touching DownloadManager/libtorrent/FFmpeg.
+     * The real player request is the next GET without this probe range.
+     */
+    private void addonSourceProbe(HttpServer.Request req, HttpServer.Response res) throws IOException {
+        addonProbeRequests.incrementAndGet();
+        lastAddonProbeAt = System.currentTimeMillis();
+        byte[] body = "NEXSHARE-PROBE".getBytes(StandardCharsets.US_ASCII);
+        res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+        res.header("Accept-Ranges", "bytes");
+        res.header("X-NexShare-Probe", "1");
+        res.header("Access-Control-Allow-Origin", "*");
+        if ("HEAD".equalsIgnoreCase(req.method)) {
+            res.begin(200, "application/octet-stream", body.length);
+        } else {
+            res.header("Content-Range", "bytes 0-" + (body.length - 1) + "/" + body.length);
+            res.bytes(206, "application/octet-stream", body);
+        }
+    }
+
     /**
      * Resolves one addon stream after the player has connected. For MKV/AVI/TS we hand out the
      * live fragmented-MP4 endpoint: libmpv then does not have to seek a half-downloaded
@@ -3877,6 +3913,10 @@ public class WebApi implements HttpServer.Handler {
      * on /api/file so they keep real byte-range seeking.
      */
     private void addonStreamFile(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
+        if (isAddonSourceProbe(req)) {
+            addonSourceProbe(req, res);
+            return;
+        }
         String hash = req.param("h");
         lastAddonRequestAt = System.currentTimeMillis();
         lastAddonHash = hash == null ? "" : hash.toLowerCase(Locale.ROOT);
@@ -3945,12 +3985,9 @@ public class WebApi implements HttpServer.Handler {
         DownloadManager dm = DownloadManager.get(ctx);
         DownloadManager.Task task = dm.findByHash(hash);
         if (task == null) {
-            // Isolate addon torrents by info-hash. A shared folder let different torrents
-            // with equal relative filenames overwrite one another on disk.
-            File addonDir = new File(DownloadManager.defaultDir(), ".nexshare/streams/" + hash);
-            task = dm.addUrl(addonMagnet(req, hash), addonDir);
-            task.fromAddon = true;
-            task.awaitingSelection = true;
+            // Playback-only torrents are isolated and ephemeral. The task is put in
+            // metadata-only mode before libtorrent receives the magnet.
+            task = dm.addAddonTorrent(addonMagnet(req, hash));
             dm.save();
         } else if ("paused".equals(task.status) && dm.torrentEngine() != null
                 && dm.torrentEngine().listFiles(task).isEmpty()) {
@@ -4065,6 +4102,7 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
 
+        stream.touch();
         lastAddonFile = relativePath;
         lastAddonMediaType = relativePath;
         boolean convert = addonNeedsConversion(relativePath) && LiveRemux.available(ctx);
