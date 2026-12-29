@@ -3901,20 +3901,20 @@ function DebridHub(body, win) {
   // ---------- addon settings tab ----------
   const addonCard = el('div', { class: 'card', style: { display: 'none' } },
     el('h3', { style: { marginTop: 0 }, text: '⚙️ Configurar Addon Nuvio / Stremio' }),
-    el('div', { class: 'notice', style: { margin: '0 0 14px' }, text: 'Configure como o addon busca streams no Torrentio. As mudanças valem para novos filmes/séries — o cache expira automaticamente.' }),
+    el('div', { class: 'notice', style: { margin: '0 0 14px' }, text: 'Configure o addon compatível com Stremio que fornecerá os streams. O NexShare consultará somente esse endereço, sem fallback para outros provedores.' }),
     el('h4', { style: { margin: '10px 0 6px' }, text: 'URL do Scraper' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
       el('input', {
         id: 'addonScraperUrl',
         type: 'text',
-        placeholder: 'https://torrentio.strem.fun',
+        placeholder: 'https://seu-addon/manifest.json',
         value: '',
         style: { flex: 1, minWidth: '220px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontFamily: 'monospace' }
       }),
       el('button', { class: 'btn primary', onclick: () => saveAddonSetting('scraperUrl') }, icon('download'), ' Salvar'),
       el('button', { class: 'btn', onclick: () => resetAddonSetting('scraperUrl') }, 'Padrão')
     ),
-    el('p', { class: 'dim', style: { fontSize: '12px', marginTop: '4px' }, text: 'O addon consulta esta URL para buscar streams. O padrão é o Torrentio oficial. Você pode apontar para um fork ou proxy próprio.' }),
+    el('p', { class: 'dim', style: { fontSize: '12px', marginTop: '4px' }, text: 'Informe a URL do manifesto do addon Stremio (por exemplo, seu CineBiel). O NexShare remove /manifest.json e consulta a rota /stream correspondente.' }),
     el('h4', { style: { margin: '14px 0 6px' }, text: 'Cache de Resultados (minutos)' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
       el('input', {
@@ -3926,7 +3926,7 @@ function DebridHub(body, win) {
         style: { width: '100px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1' }
       }),
       el('button', { class: 'btn primary', onclick: () => saveAddonSetting('cacheMinutes') }, icon('download'), ' Salvar'),
-      el('span', { class: 'dim', style: { fontSize: '12px' }, text: '0 = sem cache. O cache evita chamadas repetidas ao Torrentio para o mesmo filme/série.' })
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: '0 = sem cache. O cache evita chamadas repetidas ao scraper configurado para o mesmo filme/série.' })
     ),
     el('h4', { style: { margin: '14px 0 6px' }, text: 'Máximo de Streams por Resultado' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
