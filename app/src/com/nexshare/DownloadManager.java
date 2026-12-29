@@ -270,6 +270,9 @@ public class DownloadManager {
             Task existing = findByHash(knownHash);
             if (existing != null) {
                 existing.reused = true;
+                if (existing.fromAddon && existing.ephemeral) {
+                    existing.addonLastAccess = System.currentTimeMillis();
+                }
                 return existing;
             }
         }
@@ -523,7 +526,18 @@ public class DownloadManager {
         }
         for (String id : expired) {
             LiveHls.stopForTask(id);
-            if (!LiveHls.hasSessionForTask(id)) remove(id, true);
+            // Re-check the lease after stopping HLS: a concurrent Nuvio retry may
+            // have touched/reused this exact torrent while FFmpeg was shutting down.
+            synchronized (this) {
+                Task task = null;
+                for (Task candidate : tasks.values()) {
+                    if (id.equals(candidate.id)) { task = candidate; break; }
+                }
+                boolean stillExpired = task != null && task.fromAddon && task.ephemeral
+                    && task.addonLastAccess > 0
+                    && System.currentTimeMillis() - task.addonLastAccess >= 120_000L;
+                if (stillExpired && !LiveHls.hasSessionForTask(id)) remove(id, true);
+            }
         }
     }
 
