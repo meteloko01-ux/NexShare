@@ -12,6 +12,7 @@ public class NexApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        Settings.clearLegacyPassword(this);
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             try {

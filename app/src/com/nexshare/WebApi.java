@@ -192,18 +192,22 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
         if (p.equals("/api/webdav/status")) {
+            if (!authorized(req)) { res.error(401, "unauthorized"); return; }
             webdavStatus(res);
             return;
         }
         if (p.equals("/api/webdav/health")) {
+            if (!authorized(req)) { res.error(401, "unauthorized"); return; }
             webdavHealth(res);
             return;
         }
         if (p.equals("/api/addon/health")) {
+            if (!authorized(req)) { res.error(401, "unauthorized"); return; }
             addonHealth(req, res);
             return;
         }
         if (p.equals("/api/webdav/toggle")) {
+            if (!authorized(req)) { res.error(401, "unauthorized"); return; }
             webdavToggle(req, res);
             return;
         }
