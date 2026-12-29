@@ -804,12 +804,14 @@ public class WebApi implements HttpServer.Handler {
             }
             String token = getOrCreateStreamToken();
             StringBuilder out = new StringBuilder(playlist.length() + 256);
+            boolean addonPlayback = "1".equals(req.param("addon"));
             for (String line : playlist.split("\n", -1)) {
                 String trimmed = line.trim();
                 if (trimmed.matches("seg[0-9]{6}\\.ts")) {
                     out.append("/api/hls?session=").append(encodeQuery(session.id))
                         .append("&file=").append(encodeQuery(trimmed))
                         .append("&token=").append(encodeQuery(token));
+                    if (addonPlayback) out.append("&addon=1");
                 } else {
                     out.append(line);
                 }
@@ -817,7 +819,11 @@ public class WebApi implements HttpServer.Handler {
             }
             res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
             res.header("Access-Control-Allow-Origin", "*");
-            res.text(200, "application/vnd.apple.mpegurl", out.toString());
+            byte[] body = out.toString().getBytes(StandardCharsets.UTF_8);
+            OutputStream playlistOut = trackAddonOutput(req,
+                res.begin(200, "application/vnd.apple.mpegurl", body.length));
+            playlistOut.write(body);
+            playlistOut.flush();
             return;
         }
         if (!name.matches("seg[0-9]{6}\\.ts")) {
@@ -857,7 +863,8 @@ public class WebApi implements HttpServer.Handler {
         res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
         res.header("Accept-Ranges", "bytes");
         if (partial) res.header("Content-Range", "bytes " + start + "-" + end + "/" + len);
-        OutputStream out = res.begin(partial ? 206 : 200, "video/mp2t", count);
+        OutputStream out = trackAddonOutput(req,
+            res.begin(partial ? 206 : 200, "video/mp2t", count));
         if ("HEAD".equals(req.method)) return;
         try (RandomAccessFile raf = new RandomAccessFile(seg, "r")) {
             raf.seek(start);
@@ -890,17 +897,21 @@ public class WebApi implements HttpServer.Handler {
 
     /** Counts media bytes actually written to responses opened through this addon's URLs. */
     private OutputStream trackAddonOutput(HttpServer.Request req, OutputStream raw) {
-        if (req == null || req.path == null || !req.path.startsWith("/addon/")) return raw;
+        boolean addonUrl = req != null && req.path != null && req.path.startsWith("/addon/");
+        boolean addonHls = req != null && "/api/hls".equals(req.path) && "1".equals(req.param("addon"));
+        if (!addonUrl && !addonHls) return raw;
         return new FilterOutputStream(raw) {
             @Override public void write(int b) throws IOException {
                 out.write(b);
                 addonBytesSentTotal.incrementAndGet();
-                addonBytesSentThisRequest.incrementAndGet();
+                long sent = addonBytesSentThisRequest.incrementAndGet();
+                if (addonHls) lastAddonStatus = "Sessao HLS ativa; enviados " + sent + " bytes de segmentos";
             }
             @Override public void write(byte[] b, int off, int len) throws IOException {
                 out.write(b, off, len);
                 addonBytesSentTotal.addAndGet(len);
-                addonBytesSentThisRequest.addAndGet(len);
+                long sent = addonBytesSentThisRequest.addAndGet(len);
+                if (addonHls) lastAddonStatus = "Sessao HLS ativa; enviados " + sent + " bytes de segmentos";
             }
         };
     }
@@ -3769,10 +3780,11 @@ public class WebApi implements HttpServer.Handler {
                 lastAddonStatus = "NexShare enviou " + sent + " bytes de video nesta requisicao";
                 lastAddonError = "";
             } else {
-                if (!"Torrent recebido, mas os metadados nao chegaram".equals(lastAddonStatus)) {
+                boolean hlsStarted = lastAddonStatus.startsWith("Sessao HLS iniciada");
+                if (!hlsStarted && !"Torrent recebido, mas os metadados nao chegaram".equals(lastAddonStatus)) {
                     lastAddonStatus = "Pedido chegou ao NexShare, mas 0 bytes de video foram enviados";
                 }
-                if (lastAddonError.isEmpty()) {
+                if (!hlsStarted && lastAddonError.isEmpty()) {
                     lastAddonError = lastAddonConversion
                         ? ("FFmpeg: " + LiveRemux.lastState() + (LiveRemux.lastError().isEmpty() ? "" : " — " + LiveRemux.lastError()))
                         : "A resposta terminou antes de enviar dados de video";
@@ -3939,10 +3951,37 @@ public class WebApi implements HttpServer.Handler {
         lastAddonConversion = convert;
         lastAddonStatus = convert ? "Convertendo arquivo com FFmpeg" : "Preparando envio direto do arquivo";
         if (convert) {
-            live(req, res, source, earlyStream);
+            lastAddonStatus = "Preparando HLS segmentado com FFmpeg";
+            addonHlsRedirect(req, res, source, earlyStream);
         } else {
             file(req, res, source, earlyStream);
         }
+    }
+
+    /**
+     * Serve addon MKV/AVI/TS through the existing segmented HLS engine. Unlike the
+     * continuous MP4 pipe, HLS writes completed MPEG-TS segments to disk; a player
+     * reconnect or a brief network pause cannot close FFmpeg's output pipe.
+     */
+    private void addonHlsRedirect(HttpServer.Request req, HttpServer.Response res,
+                                  File source, DownloadManager.StreamRef ref) throws IOException {
+        LiveHls.Session session;
+        try {
+            session = LiveHls.start(ctx, source, ref);
+        } catch (Throwable e) {
+            lastAddonStatus = "Falha ao preparar HLS segmentado";
+            lastAddonError = e.getMessage() == null ? e.toString() : e.getMessage();
+            res.error(503, "HLS indisponivel: " + lastAddonError);
+            return;
+        }
+        String token = getOrCreateStreamToken();
+        String playlist = "/api/hls?session=" + encodeQuery(session.id)
+            + "&file=index.m3u8&token=" + encodeQuery(token) + "&addon=1";
+        lastAddonStatus = "Sessao HLS iniciada; aguardando playlist e segmentos";
+        lastAddonError = "";
+        res.header("Location", playlist);
+        res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+        res.begin(302, "text/plain", 0);
     }
 
     /** Containers for which the browser/ExoPlayer needs the phone-side remux. */
