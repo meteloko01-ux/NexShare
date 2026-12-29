@@ -414,7 +414,7 @@ public class MainActivity extends Activity {
                             installUpdateBtn.setText(tr("Reinstall v") + Flavor.VERSION);
                             installUpdateBtn.setOnClickListener(iv -> downloadAndInstall(finalDlUrl, installUpdateBtn, updateStatus));
                         } else {
-                            updateStatus.setText("✓ App is up to date (v" + Flavor.VERSION + ")");
+                            updateStatus.setText(tr("✓ App is up to date (v") + Flavor.VERSION + ")");
                         }
                     });
                 } catch (Exception e) {
