@@ -148,7 +148,7 @@ public final class LiveRemux {
             cmd.add("-b:a"); cmd.add("192k");
             cmd.add("-ac"); cmd.add("2");
         }
-        cmd.add("-movflags"); cmd.add("+frag_keyframe+empty_moov+default_base_moof");
+        cmd.add("-movflags"); cmd.add("+frag_keyframe+delay_moov+default_base_moof");
         cmd.add("-max_muxing_queue_size"); cmd.add("4096");
         cmd.add("-flush_packets"); cmd.add("1");
         cmd.add("-f"); cmd.add("mp4");
