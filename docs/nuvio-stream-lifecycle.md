@@ -72,5 +72,5 @@ media file and start HLS/FFmpeg before Nuvio had chosen the source.
 The GitHub Actions workflow compiles the Android Java sources, assembles the
 isolated test APK, checks its package identity and verifies its signature.
 That validates compilation and packaging, not playback on a physical LG TV.
-A TV playback check is still required later; no test is requested from the user
-while they are experiencing anxiety or physical symptoms.
+A TV playback check on the target webOS model is still required to confirm
+that its native player decodes and renders the first frame.
