@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     private Button tunCopy, tunShare, tunDiag;
     private RadioGroup authGroup;
     private LinearLayout authDetail;
+    private boolean openingBrowser;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         public void run() {
@@ -120,6 +121,15 @@ public class MainActivity extends Activity {
             }
         });
         body.addView(toggle, new LinearLayout.LayoutParams(-1, dp(56)));
+
+        Button browserButton = new Button(this);
+        browserButton.setAllCaps(false);
+        browserButton.setTextSize(16);
+        browserButton.setText(tr("Open built-in browser"));
+        browserButton.setOnClickListener(v -> openEmbeddedBrowser());
+        LinearLayout.LayoutParams browserLp = new LinearLayout.LayoutParams(-1, dp(50));
+        browserLp.topMargin = dp(8);
+        body.addView(browserButton, browserLp);
 
         LinearLayout card = card(body);
         card.addView(text("Open from a computer or other phone on the same Wi-Fi", 13, 0xFF6B7785, false));
@@ -441,6 +451,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        openingBrowser = false;
         if (Settings.backgroundRunEnabled(this) && hasFileAccess() && !ServerService.running && !startedOnce) startServer();
         handler.post(tick);
     }
@@ -456,7 +467,8 @@ public class MainActivity extends Activity {
         super.onStop();
         // Background sharing is off: stop as soon as the app stops being visible, so the
         // foreground service/wake locks cannot keep the phone active behind the user.
-        if (!isChangingConfigurations() && !Settings.backgroundRunEnabled(this) && ServerService.running) {
+        if (!isChangingConfigurations() && !openingBrowser
+                && !Settings.backgroundRunEnabled(this) && ServerService.running) {
             stopService(new Intent(this, ServerService.class));
         }
     }
@@ -555,6 +567,38 @@ public class MainActivity extends Activity {
     private void applyKeepScreen() {
         if (Settings.keepScreenOn(this)) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    /** Opens the NexShare web panel inside this APK instead of launching Chrome. */
+    private void openEmbeddedBrowser() {
+        if (!hasFileAccess()) {
+            Toast.makeText(this, tr("Grant file access before opening the panel"), Toast.LENGTH_LONG).show();
+            requestFileAccess();
+            return;
+        }
+        if (ServerService.running) {
+            openingBrowser = true;
+            startActivity(new Intent(this, BrowserActivity.class));
+            return;
+        }
+
+        Toast.makeText(this, tr("Starting NexShare server..."), Toast.LENGTH_SHORT).show();
+        startServer();
+        final long deadline = System.currentTimeMillis() + 12_000L;
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (ServerService.running) {
+                    openingBrowser = true;
+                    startActivity(new Intent(MainActivity.this, BrowserActivity.class));
+                } else if (System.currentTimeMillis() < deadline) {
+                    handler.postDelayed(this, 250L);
+                } else {
+                    Toast.makeText(MainActivity.this,
+                        tr("The local server could not be started"), Toast.LENGTH_LONG).show();
+                    refresh();
+                }
+            }
+        });
     }
 
     private void startServer() {
@@ -741,6 +785,10 @@ public class MainActivity extends Activity {
     private String tr(String value) {
         if (!"pt-BR".equals(Settings.uiLanguage(this)) || value == null) return value;
         switch (value) {
+                case "Open built-in browser": return "Abrir navegador integrado";
+                case "Grant file access before opening the panel": return "Conceda acesso aos arquivos antes de abrir o painel";
+                case "Starting NexShare server...": return "Iniciando o servidor NexShare...";
+                case "The local server could not be started": return "Não foi possível iniciar o servidor local";
                 case "Share phone files via web browser on the same Wi-Fi": return "Compartilhe arquivos do celular pelo navegador na mesma rede Wi-Fi";
                 case "Open from a computer or other phone on the same Wi-Fi": return "Acesse de um computador ou outro celular na mesma rede Wi-Fi";
                 case "If nexshare.local does not open, use the IP address link instead": return "Se nexshare.local não abrir, use o endereço IP abaixo.";

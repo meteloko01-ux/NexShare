@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nexshare"
-    android:versionCode="68"
-    android:versionName="1.10.45">
+    android:versionCode="69"
+    android:versionName="1.10.46">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
@@ -33,6 +33,12 @@
         android:extractNativeLibs="true"
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <activity
+            android:name="com.nexshare.BrowserActivity"
+            android:exported="false"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name="com.nexshare.MainActivity"
