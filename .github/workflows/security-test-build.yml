@@ -1,0 +1,90 @@
+name: Build NexShare security test APK
+
+on:
+  push:
+    branches:
+      - security/nexshare-1.10.32
+    paths:
+      - 'app/**'
+      - 'build.ps1'
+      - 'setup.ps1'
+      - '.github/workflows/security-test-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-normal-test:
+    name: Compile isolated normal edition
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout security branch
+        uses: actions/checkout@v5
+        with:
+          ref: security/nexshare-1.10.32
+
+      - name: Prepare a side-by-side test package
+        shell: pwsh
+        run: |
+          $buildPath = Join-Path $env:GITHUB_WORKSPACE 'build.ps1'
+          $build = [System.IO.File]::ReadAllText($buildPath)
+          $oldId = '$appId = ''com.nexshare'''
+          $newId = '$appId = ''com.nexshare.securitytest'''
+          if (-not $build.Contains($oldId)) {
+            throw 'Could not locate the normal package ID assignment in build.ps1; refusing to build with the production ID.'
+          }
+          $build = $build.Replace($oldId, $newId)
+          [System.IO.File]::WriteAllText($buildPath, $build, [System.Text.UTF8Encoding]::new($false))
+
+          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'app/AndroidManifest.xml'
+          $manifest = [System.IO.File]::ReadAllText($manifestPath)
+          $oldLabel = 'android:label="NexShare"'
+          $newLabel = 'android:label="NexShare Security Test"'
+          if (-not $manifest.Contains($oldLabel)) {
+            throw 'Could not locate the application label in AndroidManifest.xml.'
+          }
+          $manifest = $manifest.Replace($oldLabel, $newLabel)
+          [System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
+
+          Write-Host 'Isolated package ID: com.nexshare.securitytest'
+          Write-Host 'The original installed package com.nexshare will not be replaced.'
+
+      - name: Install build toolchain and dependencies
+        shell: pwsh
+        run: .\setup.ps1
+
+      - name: Compile and sign normal test APK
+        shell: pwsh
+        run: .\build.ps1 -Flavor normal
+
+      - name: Verify APK package identity and signature
+        shell: pwsh
+        run: |
+          $apk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.32.apk'
+          if (-not (Test-Path $apk)) {
+            throw "Expected APK not found: $apk"
+          }
+          $aapt = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/aapt.exe'
+          & $aapt dump badging $apk | Select-String "package: name=|application-label:"
+          if ($LASTEXITCODE -ne 0) { throw 'aapt package inspection failed.' }
+          $badging = & $aapt dump badging $apk
+          if ($badging -notmatch "package: name='com\.nexshare\.securitytest'") {
+            throw 'APK does not have the isolated test package ID.'
+          }
+          if ($badging -notmatch "application-label:'NexShare Security Test'") {
+            throw 'APK does not have the expected test label.'
+          }
+          $apksigner = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/apksigner.bat'
+          & $apksigner verify --verbose $apk
+          if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NexShare-v1.10.32-security-test
+          path: dist/NexShare-v1.10.32.apk
+          if-no-files-found: error
+          retention-days: 7
