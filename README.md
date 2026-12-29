@@ -152,10 +152,14 @@ How it works: NexShare queries only the scraper URL explicitly configured in
 **Configurar Addon Nuvio** (for example, the CineBiel manifest); it does not silently switch
 to another provider. Each result becomes a link to
 `…/addon/<key>/play?h=<hash>&i=<file>`. When Nuvio checks a candidate URL, its 2.0.8
-resolver sends `GET Range: bytes=0-63`. NexShare answers that small preflight immediately,
-without creating a torrent, starting FFmpeg or opening an HLS session. Only the real player
-request creates/reuses the torrent, fetches metadata, chooses the requested video (or the
-best video when no valid index was supplied), and starts playback. New addon-only torrents
+resolver sends `GET Range: bytes=0-63`. Each stream link first goes through `/play`,
+which redirects to `/stream` with a short-lived, one-use probe token. The first Nuvio
+preflight consumes that token and receives a tiny response without creating a torrent,
+starting FFmpeg or opening an HLS session. The same final URL is then safe for the player:
+the token is already consumed, so subsequent media requests — including byte-range reads —
+reach the real playback pipeline. Only the real player request creates/reuses the torrent,
+fetches metadata, chooses the requested video (or the best video when no valid index was
+supplied), and starts playback. New addon-only torrents
 are metadata-only before libtorrent registers them and use isolated temporary storage. Active
 player requests renew a two-minute lease; abandoned addon playback tasks are stopped and
 cleaned up after HLS/FFmpeg has exited. Existing user downloads and the manual

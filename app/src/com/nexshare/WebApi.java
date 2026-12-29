@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -94,6 +95,8 @@ public class WebApi implements HttpServer.Handler {
     private final AtomicLong addonBytesSentTotal = new AtomicLong();
     private final AtomicLong addonBytesSentThisRequest = new AtomicLong();
     private final AtomicLong addonProbeRequests = new AtomicLong();
+    /** One-use preflight tokens minted by /play, so only Nuvio's resolver probe is synthetic. */
+    private final Map<String, Long> addonProbeTokens = new ConcurrentHashMap<>();
     private volatile long lastAddonProbeAt;
     private volatile long lastAddonRequestAt;
     private volatile long lastAddonRequestEndedAt;
@@ -3554,7 +3557,9 @@ public class WebApi implements HttpServer.Handler {
                         // to their libmpv fallback even when the phone could serve MP4.
                         merged.put("notWebReady", false);
                         o.put("behaviorHints", merged);
-                        StringBuilder u = new StringBuilder(base).append("/addon/").append(key).append("/stream?h=").append(hash);
+                        // Always go through /play: it mints a one-use token so Nuvio's
+                        // Range: bytes=0-63 source check cannot start a real torrent session.
+                        StringBuilder u = new StringBuilder(base).append("/addon/").append(key).append("/play?h=").append(hash);
                         int fidx = st.optInt("fileIdx", -1);
                         if (fidx >= 0) u.append("&i=").append(fidx);
                         // Torrentio resolves peers through these trackers; without them the phone
@@ -3864,8 +3869,10 @@ public class WebApi implements HttpServer.Handler {
         try {
             want = Integer.parseInt(req.param("i"));
         } catch (Exception ignored) { }
+        String probeToken = newAddonProbeToken();
         StringBuilder u = new StringBuilder(addonBase(req))
-            .append("/addon/").append(key).append("/stream?h=").append(hash);
+            .append("/addon/").append(key).append("/stream?h=").append(hash)
+            .append("&probe=").append(probeToken);
         if (want >= 0) u.append("&i=").append(want);
         for (String raw : req.params("tr")) {
             if (raw != null && !raw.trim().isEmpty()) {
@@ -3877,8 +3884,8 @@ public class WebApi implements HttpServer.Handler {
         res.begin(302, null, 0);
     }
 
-    /** Nuvio 2.0.8 validates candidate URLs with GET Range: bytes=0-63. */
-    private static boolean isAddonSourceProbe(HttpServer.Request req) {
+    /** Nuvio 2.0.8 probes candidates with GET Range: bytes=0-63 (or HEAD on some clients). */
+    private static boolean isAddonSourceProbeRequest(HttpServer.Request req) {
         if (req == null) return false;
         if ("HEAD".equalsIgnoreCase(req.method)) return true;
         String range = req.header("range");
@@ -3886,11 +3893,34 @@ public class WebApi implements HttpServer.Handler {
             && range != null && "bytes=0-63".equalsIgnoreCase(range.trim());
     }
 
+    /** Mint a short-lived marker that follows the /play redirect through Nuvio's resolver. */
+    private String newAddonProbeToken() {
+        long now = System.currentTimeMillis();
+        if (addonProbeTokens.size() > 256) {
+            for (Map.Entry<String, Long> entry : addonProbeTokens.entrySet()) {
+                Long expires = entry.getValue();
+                if (expires == null || expires.longValue() < now) {
+                    addonProbeTokens.remove(entry.getKey(), expires);
+                }
+            }
+        }
+        String token = UUID.randomUUID().toString().replace("-", "");
+        addonProbeTokens.put(token, now + 60_000L);
+        return token;
+    }
+
     /**
-     * Reply to a source probe without touching DownloadManager/libtorrent/FFmpeg.
-     * The real player request is the next GET without this probe range.
+     * Only a one-use token from /play can turn HEAD/Range into a synthetic preflight.
+     * Consuming the token on the first request means a later real player Range request
+     * reaches the media endpoint normally instead of receiving fake probe bytes.
      */
-    private void addonSourceProbe(HttpServer.Request req, HttpServer.Response res) throws IOException {
+    private boolean addonSourceProbe(HttpServer.Request req, HttpServer.Response res) throws IOException {
+        String token = req == null ? null : req.param("probe");
+        if (token == null || token.isEmpty()) return false;
+        Long expires = addonProbeTokens.remove(token);
+        if (expires == null || expires.longValue() < System.currentTimeMillis()
+                || !isAddonSourceProbeRequest(req)) return false;
+
         addonProbeRequests.incrementAndGet();
         lastAddonProbeAt = System.currentTimeMillis();
         byte[] body = "NEXSHARE-PROBE".getBytes(StandardCharsets.US_ASCII);
@@ -3904,6 +3934,7 @@ public class WebApi implements HttpServer.Handler {
             res.header("Content-Range", "bytes 0-" + (body.length - 1) + "/" + body.length);
             res.bytes(206, "application/octet-stream", body);
         }
+        return true;
     }
 
     /**
@@ -3913,10 +3944,7 @@ public class WebApi implements HttpServer.Handler {
      * on /api/file so they keep real byte-range seeking.
      */
     private void addonStreamFile(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
-        if (isAddonSourceProbe(req)) {
-            addonSourceProbe(req, res);
-            return;
-        }
+        if (addonSourceProbe(req, res)) return;
         String hash = req.param("h");
         lastAddonRequestAt = System.currentTimeMillis();
         lastAddonHash = hash == null ? "" : hash.toLowerCase(Locale.ROOT);

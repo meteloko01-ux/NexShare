@@ -7,18 +7,23 @@ uses `nv_url_sonda()` to validate a candidate URL with an asynchronous
 `GET` and `Range: bytes=0-63`, with a 64-byte response cap. This is a
 source-resolution probe, not the media player's playback request.
 
-Before this fix, NexShare handled that request through the regular
-`/addon/<key>/stream?h=<infoHash>` path. That path could create a torrent,
-wait for metadata, select the media file and start HLS/FFmpeg while Nuvio
-was still only deciding whether the URL was a usable candidate.
+Before this fix, addon stream links pointed directly to
+`/addon/<key>/stream?h=<infoHash>`. Nuvio's resolver sent its 64-byte probe to
+that same route, which could create a torrent, wait for metadata, select the
+media file and start HLS/FFmpeg before Nuvio had chosen the source.
 
 ## Changes in this branch
 
-- `HEAD` and the exact Nuvio `GET Range: bytes=0-63` probe receive a small,
-  immediate response. The probe does not call DownloadManager, libtorrent,
-  FFmpeg or HLS.
-- The subsequent real player request still goes through the normal stream
-  path and starts the selected torrent/media pipeline.
+- Addon stream results now point to `/addon/<key>/play`. That route redirects
+  to `/stream` with a random, short-lived, one-use probe token.
+- The Nuvio resolver follows the redirect and issues its `GET Range: bytes=0-63`.
+  The stream route consumes the token and answers this single preflight with a
+  small response, without calling DownloadManager, libtorrent, FFmpeg or HLS.
+- The token is consumed even when the first request is a normal media GET.
+  That means actual player requests later in the same URL — including a real
+  `Range: bytes=0-63` request — are not mistaken for source probes.
+- Direct/legacy stream URLs without a valid one-use token are never given fake
+  media bytes; their Range requests follow the ordinary playback route.
 - New addon-playback torrents are marked metadata-only and ephemeral before
   libtorrent registers them. Their data is isolated in an app-private,
   per-session directory, not mixed with persistent user downloads.
