@@ -4222,6 +4222,25 @@ function DebridHub(body, win) {
             } else {
               lines.push('Janela real de peças: ainda não calculada');
             }
+            const pd = t.pieceDiagnostics;
+            if (pd && !pd.error) {
+              lines.push('Primeira peça #' + pd.firstPiece + ': completa='
+                + (pd.firstPieceHave ? 'sim' : 'não') + ' · prioridade='
+                + pd.firstPiecePriority + ' · peers que anunciam='
+                + pd.firstPieceAvailabilityPeers);
+              lines.push('Peça na janela #' + pd.windowStart + ': completa='
+                + (pd.windowStartHave ? 'sim' : 'não') + ' · prioridade='
+                + pd.windowStartPriority + ' · peers que anunciam='
+                + pd.windowStartAvailabilityPeers);
+              if (Array.isArray(pd.sample)) {
+                lines.push('Amostra inicial: ' + pd.sample.map(p =>
+                  '#' + p.index + ' ' + (p.have ? 'OK' : 'faltando')
+                  + ' / ' + p.priority + ' / peers=' + p.availabilityPeers
+                ).join(' | '));
+              }
+            } else if (pd && pd.error) {
+              lines.push('Diagnóstico nativo das peças: ' + pd.error);
+            }
           }
           if (t.error) lines.push('Erro do torrent: ' + t.error);
         }
