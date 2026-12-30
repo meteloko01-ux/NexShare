@@ -263,6 +263,14 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
         if (!authorized(req)) {
+            // Preserve the failed HLS hop in diagnostics instead of making a TV-side
+            // token rejection look identical to a redirect that was never followed.
+            if ("/api/hls".equals(p)) {
+                String requestedFile = req.param("file");
+                if (requestedFile == null || requestedFile.isEmpty()) requestedFile = "index.m3u8";
+                beginHlsRequest(req, requestedFile);
+                completeHlsRequest(401);
+            }
             res.error(401, "unauthorized");
             return;
         }
