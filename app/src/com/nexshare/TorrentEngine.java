@@ -445,9 +445,12 @@ public class TorrentEngine {
         int[] oldSelection = t.selected == null ? null : t.selected.clone();
         t.priorityFile = Math.max(0, fileIndex);
         if (confirm) {
-            // A play/PC action downloads this file, not a whole season pack. If the user had
-            // selected everything, narrow to the file being watched/sent.
-            if (t.selected == null || t.awaitingSelection) t.selected = new int[]{t.priorityFile};
+            // A play/PC action downloads this file, not a whole season pack. Addon playback
+            // always narrows to exactly one file. Do it in this same operation so the caller
+            // does not need a preceding setSelection() and a second native prioritizeFiles().
+            if (t.selected == null || t.awaitingSelection || t.fromAddon) {
+                t.selected = new int[]{t.priorityFile};
+            }
             t.awaitingSelection = false;
         }
         if (t.selected != null && !contains(t.selected, t.priorityFile)) {
@@ -670,10 +673,23 @@ public class TorrentEngine {
             }
 
             // The maintenance worker slides this window every 700 ms. Completed pieces
-            // behind the frontier remain on disk; only the missing forward pieces are raised.
+            // behind the frontier remain on disk. Do not give the whole 64 MiB window
+            // TOP_PRIORITY: that creates a flat tie and lets picker heuristics spend
+            // bandwidth on later pieces while the first missing piece is still absent.
+            // Keep one exact frontier piece at 7, the next two at 6, the next three at 5,
+            // and the remainder at normal priority as a bounded throughput buffer.
+            // We intentionally avoid native piece deadlines here: this libtorrent4j
+            // build previously crashed on deadline/range calls for unusual torrents.
             for (int piece = frontier; piece <= end; piece++) {
-                if (!h.havePiece(piece) && h.piecePriority(piece) != Priority.TOP_PRIORITY) {
-                    h.piecePriority(piece, Priority.TOP_PRIORITY);
+                if (h.havePiece(piece)) continue;
+                int distance = piece - frontier;
+                Priority desired;
+                if (distance == 0) desired = Priority.TOP_PRIORITY;
+                else if (distance <= 2) desired = Priority.SIX;
+                else if (distance <= 5) desired = Priority.FIVE;
+                else desired = Priority.DEFAULT;
+                if (h.piecePriority(piece) != desired) {
+                    h.piecePriority(piece, desired);
                 }
             }
 
@@ -739,6 +755,8 @@ public class TorrentEngine {
             }
 
             out.put("fileIndex", file);
+            out.put("priorityStrategy", t.fromAddon && t.ephemeral
+                ? "frontier-gradient-v1" : "native-file-priority");
             out.put("firstPiece", first);
             out.put("lastPiece", last);
             out.put("firstPieceHave", h.havePiece(first));
