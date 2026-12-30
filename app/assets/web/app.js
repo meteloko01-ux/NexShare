@@ -4212,7 +4212,17 @@ function DebridHub(body, win) {
           lines.push('Recebido: ' + fmtSize(t.done || 0) + ' / ' + (t.total > 0 ? fmtSize(t.total) : 'tamanho pendente') + ' (' + pct.toFixed(1) + '%)');
           lines.push('Velocidade: ↓ ' + fmtRate(t.speed || 0) + ' · ↑ ' + fmtRate(t.upSpeed || 0));
           lines.push('Peers: ' + (t.peers || 0) + ' · Seeds: ' + (t.seeds || 0));
-          if (t.streaming) lines.push('Prioridade: arquivo de video selecionado / janela de 64 pecas');
+          if (t.streaming) {
+            lines.push('Prioridade: arquivo de video selecionado');
+            lines.push('Isolamento de peças: ' + (t.pieceIsolationReady ? 'ativo' : 'pendente'));
+            lines.push('Arquivo priorizado (índice): ' + (t.priorityFile != null ? t.priorityFile : '?'));
+            if (t.pieceWindowStart != null && t.pieceWindowEnd != null && t.pieceWindowStart >= 0) {
+              lines.push('Janela real de peças: ' + t.pieceWindowStart + '–' + t.pieceWindowEnd
+                + ' · ' + (t.pieceWindowPieces || 0) + ' peças · ' + fmtSize(t.pieceWindowBytes || 0));
+            } else {
+              lines.push('Janela real de peças: ainda não calculada');
+            }
+          }
           if (t.error) lines.push('Erro do torrent: ' + t.error);
         }
       }

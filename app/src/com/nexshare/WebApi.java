@@ -3341,7 +3341,7 @@ public class WebApi implements HttpServer.Handler {
             this.timestamp = System.currentTimeMillis();
         }
         boolean isExpired(int cacheMinutes) {
-            if (cacheMinutes <= 0) return false;
+            if (cacheMinutes <= 0) return true;
             return System.currentTimeMillis() - timestamp > cacheMinutes * 60_000L;
         }
     }
@@ -3462,11 +3462,20 @@ public class WebApi implements HttpServer.Handler {
         int cacheMinutes = Settings.addonCacheMinutes(ctx);
         String cacheKey = type + ":" + id;
         java.util.Map<String, CachedScraperResult> typeCache = scraperCache.computeIfAbsent(type, k -> new java.util.concurrent.ConcurrentHashMap<>());
-        CachedScraperResult cached = typeCache.get(cacheKey);
         String base = addonScraperUrl();
         if (base == null || base.trim().isEmpty()) {
             throw new IOException("Nenhum scraper configurado. Abra Configurar Addon Nuvio e informe o manifesto do CineBiel.");
         }
+        // Zero means cache disabled: fetch the configured scraper on every request.
+        // Do not keep or return a stale entry when the user explicitly disables caching.
+        if (cacheMinutes <= 0) {
+            try {
+                return fetchScraperJson(base, type, id);
+            } catch (IOException first) {
+                throw new IOException("O scraper configurado falhou; nenhuma fonte alternativa foi consultada: " + first.getMessage(), first);
+            }
+        }
+        CachedScraperResult cached = typeCache.get(cacheKey);
         if (cached != null) {
             if (!cached.isExpired(cacheMinutes)) {
                 return cached.data;
@@ -3925,9 +3934,12 @@ public class WebApi implements HttpServer.Handler {
             res.error(400, "bad request");
             return;
         }
+        boolean scraperUrlChanged = false;
         if (body.has("scraperUrl")) {
+            String previousUrl = Settings.addonScraperUrl(ctx);
             String url = body.optString("scraperUrl", "").trim();
             Settings.setAddonScraperUrl(ctx, url);
+            scraperUrlChanged = !previousUrl.equals(Settings.addonScraperUrl(ctx));
         }
         if (body.has("cacheMinutes")) {
             int minutes = body.optInt("cacheMinutes", 10);
@@ -3950,8 +3962,10 @@ public class WebApi implements HttpServer.Handler {
         if (body.has("hlsAheadMiB")) {
             Settings.setAddonHlsAheadLimitMiB(ctx, body.optInt("hlsAheadMiB", 128));
         }
-        // Clear cache on settings change
-        scraperCache.clear();
+        // Only changing the scraper endpoint invalidates cached source results.
+        // Saving cleanup/buffer settings must not silently change the torrent choices
+        // returned for the same title on the next Nuvio request.
+        if (scraperUrlChanged) scraperCache.clear();
         res.json(200, "{\"ok\":true}");
     }
 

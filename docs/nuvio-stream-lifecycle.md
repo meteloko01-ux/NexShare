@@ -102,3 +102,11 @@ that its native player decodes and renders the first frame.
 - The initial HLS playlist request waits up to 15 seconds for a real first segment. If FFmpeg is still active but no segment is ready, the server returns HTTP 503 with Retry-After rather than a zero-segment EVENT playlist.
 - The addon activity panel now exposes HLS playlist-request and segment-request counts, the latest resource/method, response status and User-Agent. This makes it possible to tell whether the LG followed the redirect, loaded the playlist, and requested media segments.
 - These changes improve startup handling and observability. Playback still needs validation on the physical LG webOS 7.6 device; CI compilation does not establish AVPlay runtime compatibility.
+
+
+## v1.10.54 — Stable scraper results and truthful piece-window diagnostics
+
+- Saving cleanup/buffer settings no longer clears the scraper result cache. The cache is invalidated only when the configured scraper URL actually changes; the dedicated **Limpar cache** action remains available.
+- The scraper cache setting now follows the UI contract: **0 = no cache**. When set to zero, every stream lookup fetches fresh results and neither returns nor stores an older cached list.
+- The Nuvio activity monitor now prints the actual selected-file piece-isolation state and the real current piece-window bounds/count/size. It no longer labels every torrent as a fixed 64-piece window.
+- The manual **Apagar temporários do addon agora** action still intentionally terminates all addon-owned temporary torrent sessions and removes their partial payload. Reopening a cleared source starts a new torrent session and must reacquire metadata and pieces from the swarm.
