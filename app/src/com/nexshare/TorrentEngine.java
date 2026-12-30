@@ -691,6 +691,75 @@ public class TorrentEngine {
         }
     }
 
+    /**
+     * Reads the native libtorrent state for the beginning of the selected media file.
+     * This deliberately reports the actual handle values, not the requested window cached
+     * on the Task. Availability counts connected peers that advertise each piece; seeders
+     * are not represented by libtorrent's pieceAvailability() metric.
+     */
+    public org.json.JSONObject pieceDiagnostics(DownloadManager.Task t) {
+        org.json.JSONObject out = new org.json.JSONObject();
+        TorrentHandle h = handle(t);
+        if (t == null || h == null || !h.isValid()) {
+            try { out.put("error", "torrent handle unavailable"); } catch (Exception ignored) { }
+            return out;
+        }
+        try {
+            TorrentInfo ti = h.torrentFile();
+            if (ti == null) {
+                out.put("error", "torrent metadata unavailable");
+                return out;
+            }
+            FileStorage fs = ti.files();
+            int file = t.priorityFile;
+            if (file < 0 || file >= fs.numFiles()) {
+                out.put("error", "no selected streaming file");
+                return out;
+            }
+            int first = fs.pieceIndexAtFile(file);
+            int last = fs.lastPieceIndexAtFile(file);
+            if (first < 0 || last < first) {
+                out.put("error", "invalid selected-file piece range");
+                return out;
+            }
+
+            int windowStart = t.addonPieceWindowStart >= first
+                ? Math.min(last, t.addonPieceWindowStart) : first;
+            int[] availability = h.pieceAvailability();
+            int sampleEnd = Math.min(last, first + 5);
+            org.json.JSONArray sample = new org.json.JSONArray();
+            for (int piece = first; piece <= sampleEnd; piece++) {
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("index", piece);
+                item.put("have", h.havePiece(piece));
+                item.put("priority", String.valueOf(h.piecePriority(piece)));
+                item.put("availabilityPeers", availability != null && piece < availability.length
+                    ? availability[piece] : -1);
+                sample.put(item);
+            }
+
+            out.put("fileIndex", file);
+            out.put("firstPiece", first);
+            out.put("lastPiece", last);
+            out.put("firstPieceHave", h.havePiece(first));
+            out.put("firstPiecePriority", String.valueOf(h.piecePriority(first)));
+            out.put("firstPieceAvailabilityPeers",
+                availability != null && first < availability.length ? availability[first] : -1);
+            out.put("windowStart", windowStart);
+            out.put("windowStartHave", h.havePiece(windowStart));
+            out.put("windowStartPriority", String.valueOf(h.piecePriority(windowStart)));
+            out.put("windowStartAvailabilityPeers",
+                availability != null && windowStart < availability.length
+                    ? availability[windowStart] : -1);
+            out.put("sample", sample);
+        } catch (Throwable e) {
+            try {
+                out.put("error", e.getMessage() == null ? e.toString() : e.getMessage());
+            } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
     /** Index of the file to stream for a torrent (biggest video), or NO_STREAM. */
     public int pickBestFile(DownloadManager.Task t) {
         TorrentHandle h = handle(t);
