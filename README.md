@@ -449,7 +449,7 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 
 ## Fork maintenance notes
 
-This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.57** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.58** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 
@@ -483,3 +483,11 @@ The upstream repository and this fork currently have no root-level `LICENSE` fil
 - Make addon file selection and native priority application one operation, eliminating the duplicate consecutive prioritizeFiles() update during stream startup.
 - Expose the active priority strategy in native piece diagnostics and distinguish "peers announce the first piece" from proof that they are actually uploading its blocks.
 - Add a stage-by-stage Nuvio failure matrix. These are targeted scheduling/consistency fixes; successful playback still requires runtime validation on Android and the physical LG TV.
+
+
+### v1.10.58 — First-piece queue telemetry and scrollable diagnostics
+- Add native download-queue inspection for the first six selected-file pieces. The monitor now shows whether the first piece is actually in libtorrent's partial download queue and how many blocks are finished, writing or requested.
+- Record bounded per-torrent PIECE_FINISHED and HASH_FAILED alert history, including the exact piece index, to expose repeated first-piece verification failures.
+- Split the stalled-first-piece diagnosis into three evidence-based states: not queued, queued with requests but no completed blocks, and actively receiving/writing blocks.
+- Rework the mobile diagnostic drawer to a fixed viewport-height layout with one dedicated inner scroll container, a fixed header, touch scrolling and no nested raw-JSON scroll area.
+- These are observability and usability changes. They make the next test conclusive about picker scheduling versus peer/block delivery; they do not claim to force unavailable blocks.
