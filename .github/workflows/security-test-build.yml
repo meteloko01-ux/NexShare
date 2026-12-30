@@ -110,7 +110,7 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-v1.10.51-security-test
+          name: NexShare-v1.10.52-security-test
           path: dist/NexShare-v1.10.52.apk
           if-no-files-found: error
           retention-days: 7

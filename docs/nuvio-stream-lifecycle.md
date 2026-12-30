@@ -91,5 +91,5 @@ that its native player decodes and renders the first frame.
 - On first service start, the app generates a unique RSA certificate/key pair and stores the PKCS#12 file under its private internal files directory. The keystore password is randomly generated and stored only in app-private preferences.
 - The local HTTPS listener uses that installation-specific identity. `/api/cert` now exports the matching public certificate, including the local hostname, loopback names and the LAN IPv4 address available when the identity is first created.
 - Android cloud backup is disabled so the private TLS identity is not copied to another installation through app backup.
-- Existing Windows/WebDAV clients that trusted the old bundled certificate must import the new certificate from `/api/cert`. Cloudflare's public HTTPS endpoint is unaffected.
+- Existing Windows/WebDAV clients that trusted the old bundled certificate should remove that old NexShare trust entry and import the new certificate from `/api/cert`. Cloudflare's public HTTPS endpoint is unaffected.
 - The previously bundled key must be considered compromised. Removing its asset from the current tree does not erase old Git history; the new code no longer uses or trusts that key.

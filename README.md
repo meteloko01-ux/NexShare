@@ -448,7 +448,7 @@ This fork carries additional maintenance for Nuvio/Stremio addon playback and th
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 
-Local HTTPS uses a self-signed identity generated separately on each installation and stored in Android's private app directory. Use the app's certificate download (`/api/cert`) on a device that must trust local HTTPS/WebDAV. Reinstalling the app or clearing its data creates a new certificate, so clients may need to import it again. The private key is not included in the APK or repository.
+Local HTTPS uses a self-signed identity generated separately on each installation and stored in Android's private app directory. Use the app's certificate download (`/api/cert`) on a device that must trust local HTTPS/WebDAV. After upgrading from a build that shipped the old shared certificate, remove the old NexShare certificate from the client's trusted-root store and import the new one. Reinstalling the app or clearing its data also creates a new certificate. The private key is not included in the APK or repository.
 
 ## License status
 
