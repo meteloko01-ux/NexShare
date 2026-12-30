@@ -4269,12 +4269,12 @@ function DebridHub(body, win) {
       drawer
     );
 
-    function openDrawer() { root.classList.add('nxm-open'); addonMonitorDrawerOpen = true; }
-    function closeDrawer() { root.classList.remove('nxm-open'); addonMonitorDrawerOpen = false; }
+    function openDrawer() { root.classList.add('nxm-open'); }
+    function closeDrawer() { root.classList.remove('nxm-open'); }
     root.addEventListener('touchstart', e => {
       if (!e.touches || !e.touches.length) return;
       const t = e.touches[0];
-      root._nxTouchStart = { x: t.clientX, y: t.clientY, inDrawer: !!e.target.closest('#addonMonitorDrawer') };
+      root._nxTouchStart = { x: t.clientX, y: t.clientY, inDrawer: !!(e.target && e.target.closest && e.target.closest('#addonMonitorDrawer')) };
     }, { passive: true });
     root.addEventListener('touchend', e => {
       const start = root._nxTouchStart;
@@ -4465,7 +4465,7 @@ function DebridHub(body, win) {
           'Resposta HLS HTTP ' + code,
           String(r.lastHlsRequest || 'Recurso HLS') + (r.lastHlsUserAgent ? ' · ' + r.lastHlsUserAgent : ''));
       }
-      if (prev.firstHave !== null && pd && prev.firstHave !== !!pd.firstPieceHave) {
+      if (pd && prev.firstHave !== !!pd.firstPieceHave) {
         addonMonitorAddEvent(pd.firstPieceHave ? 'success' : 'warning',
           pd.firstPieceHave ? 'Primeira peça verificada' : 'Primeira peça indisponível',
           'Peça #' + pd.firstPiece + ' · prioridade ' + pd.firstPiecePriority
