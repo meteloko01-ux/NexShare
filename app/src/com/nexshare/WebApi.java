@@ -3914,6 +3914,11 @@ public class WebApi implements HttpServer.Handler {
             JSONObject item = task.toJson();
             put(item, "streaming", task.priorityFile >= 0);
             put(item, "priorityFile", task.priorityFile);
+            if (task.hash != null && task.hash.equalsIgnoreCase(lastAddonHash)
+                    && task.priorityFile >= 0) {
+                TorrentEngine engine = dm.torrentEngine();
+                if (engine != null) put(item, "pieceDiagnostics", engine.pieceDiagnostics(task));
+            }
             tasks.put(item);
         }
         put(out, "tasks", tasks);
