@@ -4329,7 +4329,10 @@ function DebridHub(body, win) {
 
   function diagnoseAddonActivity(r, task) {
     const pd = task && task.pieceDiagnostics;
-    const hlsStatus = Number(r.lastHlsResponseStatus || 0);
+    const hlsRequestAt = Number(r.lastHlsRequestAt || 0);
+    const playbackRequestAt = Number(r.lastRequestAt || 0);
+    const hlsStatusCurrent = hlsRequestAt > 0 && (!playbackRequestAt || hlsRequestAt >= playbackRequestAt);
+    const hlsStatus = hlsStatusCurrent ? Number(r.lastHlsResponseStatus || 0) : 0;
     const segments = Number(r.hlsSegments || 0);
     const delivered = Number(r.hlsHttpBytesSent || r.bytesSentThisRequest || 0);
     const contiguous = Number(r.contiguousBytes || 0);
@@ -4639,7 +4642,7 @@ function DebridHub(body, win) {
       addonMonitorKV('Pedidos de playlist', r.hlsPlaylistRequests),
       addonMonitorKV('Pedidos de segmentos', r.hlsSegmentRequests),
       addonMonitorKV('Último recurso pedido', r.lastHlsRequest),
-      addonMonitorKV('Último HTTP', r.lastHlsResponseStatus),
+      addonMonitorKV('Último HTTP', (r.lastHlsResponseStatus || 0) + (r.lastHlsRequestAt && r.lastRequestAt && Number(r.lastHlsRequestAt) < Number(r.lastRequestAt) ? ' (tentativa anterior)' : '')),
       addonMonitorKV('Bytes entregues pela sessão', fmtSize(r.hlsHttpBytesSent || 0)),
       addonMonitorKV('Bytes nesta tentativa', fmtSize(r.bytesSentThisRequest || 0)),
       addonMonitorKV('Bytes acumulados', fmtSize(r.bytesSentTotal || 0)),
@@ -4734,6 +4737,9 @@ function DebridHub(body, win) {
     set('addonMetricAhead', fmtSize(r.ffmpegAheadBytes || 0) + ' / ' + fmtSize(r.ffmpegAheadLimitBytes || 0));
 
     const metadataFailed = /metadados?.{0,30}n[aã]o chegaram|metadata.{0,20}timeout/i.test(String(r.lastError || ''));
+    const latestHlsAt = Number(r.lastHlsRequestAt || 0);
+    const latestPlaybackAt = Number(r.lastRequestAt || 0);
+    const hlsStatusBelongsToAttempt = latestHlsAt > 0 && (!latestPlaybackAt || latestHlsAt >= latestPlaybackAt);
     const stages = [
       addonMonitorStage('Pedido', r.lastRequestAt ? 'ok' : 'wait', r.lastRequestAt ? 'Nuvio alcançou o celular' : 'Sem requisição'),
       addonMonitorStage('Metadados', metadataFailed ? 'bad' : task && !task.awaitingSelection ? 'ok' : 'wait',
@@ -4746,10 +4752,10 @@ function DebridHub(body, win) {
         : r.hlsProcessAlive ? 'wait' : Number(r.ffmpegExitCode) >= 0 && Number(r.ffmpegExitCode) !== 0 ? 'bad' : 'wait',
         Number(r.ffmpegInputBytes || 0) > 0 ? fmtSize(r.ffmpegInputBytes) + ' lidos' : r.ffmpegState || 'Aguardando'),
       addonMonitorStage('HLS', Number(r.hlsSegments || 0) > 0 ? 'ok'
-        : Number(r.lastHlsResponseStatus || 0) === 503 ? 'warn' : 'wait',
+        : hlsStatusBelongsToAttempt && Number(r.lastHlsResponseStatus || 0) === 503 ? 'warn' : 'wait',
         (r.hlsSegments || 0) + ' segmentos gerados'),
       addonMonitorStage('TV / LG', Number(r.hlsHttpBytesSent || 0) > 0 ? 'ok'
-        : Number(r.hlsSegmentRequests || 0) > 0 && Number(r.lastHlsResponseStatus || 0) >= 400 ? 'bad'
+        : Number(r.hlsSegmentRequests || 0) > 0 && hlsStatusBelongsToAttempt && Number(r.lastHlsResponseStatus || 0) >= 400 ? 'bad'
         : 'wait',
         fmtSize(r.hlsHttpBytesSent || 0) + ' entregues')
     ];
