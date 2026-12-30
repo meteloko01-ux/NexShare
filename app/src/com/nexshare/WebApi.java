@@ -3791,7 +3791,7 @@ public class WebApi implements HttpServer.Handler {
         put(o, "scraper", addonScraperUrl());
         put(o, "cacheMinutes", Settings.addonCacheMinutes(ctx));
         put(o, "maxStreams", Settings.addonMaxStreams(ctx));
-        put(o, "metadataTimeoutMs", Settings.addonMetadataTimeoutMs(ctx));
+        put(o, "metadataTimeoutMs", Math.min(7000, Math.max(5000, Settings.addonMetadataTimeoutMs(ctx))));
         put(o, "autoCleanup", Settings.addonAutoCleanupEnabled(ctx));
         put(o, "cleanupIdleSeconds", Settings.addonCleanupIdleSeconds(ctx));
         put(o, "hlsAheadMiB", Settings.addonHlsAheadLimitMiB(ctx));
