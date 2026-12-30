@@ -3955,8 +3955,8 @@ public class WebApi implements HttpServer.Handler {
             Settings.setAddonMaxStreams(ctx, max);
         }
         if (body.has("metadataTimeoutMs")) {
-            int ms = body.optInt("metadataTimeoutMs", 20000);
-            Settings.setAddonMetadataTimeoutMs(ctx, ms);
+            int ms = body.optInt("metadataTimeoutMs", 7000);
+            Settings.setAddonMetadataTimeoutMs(ctx, Math.min(7000, Math.max(5000, ms)));
         }
         if (body.has("autoCleanup")) {
             Settings.setAddonAutoCleanupEnabled(ctx, body.optBoolean("autoCleanup", true));
