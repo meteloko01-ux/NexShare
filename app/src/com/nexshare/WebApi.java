@@ -810,9 +810,19 @@ public class WebApi implements HttpServer.Handler {
         res.json(200, "{\"ok\":true}");
     }
 
+    private static boolean isHlsSegmentName(String name) {
+        if (name == null || name.length() != 12
+                || !name.startsWith("seg") || !name.endsWith(".ts")) return false;
+        for (int i = 3; i < 9; i++) {
+            char c = name.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
     private void beginHlsRequest(HttpServer.Request req, String name) {
         boolean playlist = "index.m3u8".equals(name);
-        boolean segment = name != null && name.matches("seg[0-9]{6}\.ts");
+        boolean segment = isHlsSegmentName(name);
         if (playlist) hlsPlaylistRequests.incrementAndGet();
         else if (segment) hlsSegmentRequests.incrementAndGet();
 
@@ -886,7 +896,7 @@ public class WebApi implements HttpServer.Handler {
             StringBuilder body = new StringBuilder(playlist.length() + 256);
             for (String line : playlist.split("\n", -1)) {
                 String trimmed = line.trim();
-                if (trimmed.matches("seg[0-9]{6}\.ts")) {
+                if (isHlsSegmentName(trimmed)) {
                     body.append("/api/hls?session=").append(encodeQuery(session.id))
                         .append("&file=").append(encodeQuery(trimmed))
                         .append("&token=").append(encodeQuery(token));
@@ -909,7 +919,7 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
 
-        if (!name.matches("seg[0-9]{6}\.ts")) {
+        if (!isHlsSegmentName(name)) {
             completeHlsRequest(400);
             res.error(400, "arquivo inválido");
             return;
