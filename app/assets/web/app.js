@@ -4384,6 +4384,21 @@ function DebridHub(body, win) {
       reason: 'O FFmpeg gerou ' + fmtSize(output) + ' e o NexShare entregou ' + fmtSize(delivered) + ' em segmentos HLS. A última etapa observada está respondendo.',
       next: 'Nenhuma falha atual foi detectada. Continue assistindo; limpe temporários somente depois de sair do player.'
     };
+    if (pd && !pd.windowStartHave && String(pd.windowStartPriority || '') !== 'TOP_PRIORITY') return {
+      level: 'bad', title: 'Prioridade da peça da janela não está no máximo',
+      reason: 'A peça #' + pd.windowStart + ' ainda não está completa, mas o libtorrent informa prioridade ' + pd.windowStartPriority + ' em vez de TOP_PRIORITY. A janela exibida pelo NexShare não está refletida na prioridade nativa esperada.',
+      next: 'Copie o relatório completo. Ele inclui primeira peça, peça da janela, prioridades reais e disponibilidade dos peers.'
+    };
+    if (pd && !pd.firstPieceHave && String(pd.firstPiecePriority || '') !== 'TOP_PRIORITY') return {
+      level: 'bad', title: 'Primeira peça não recebeu prioridade máxima',
+      reason: 'A peça inicial #' + pd.firstPiece + ' ainda falta e a prioridade nativa é ' + pd.firstPiecePriority + ', não TOP_PRIORITY. Isso aponta para problema na aplicação da prioridade, não apenas para falta de seeders.',
+      next: 'Copie o relatório completo para comparar a prioridade solicitada com a prioridade real do libtorrent.'
+    };
+    if (pd && pd.firstPieceHave && contiguous === 0 && Number(r.fileBytes || 0) > 0) return {
+      level: 'bad', title: 'Peça inicial completa, mas continuidade está zerada',
+      reason: 'O libtorrent marca a primeira peça como completa, mas o leitor do arquivo ainda calcula zero bytes contínuos. Isso é uma inconsistência entre a peça, o arquivo selecionado ou a leitura do arquivo.',
+      next: 'Copie o relatório completo. Precisamos conferir fileIndex, caminho selecionado, tamanho e estado nativo das peças.'
+    };
     if (pd && !pd.firstPieceHave) {
       const avail = Number(pd.firstPieceAvailabilityPeers);
       const seeds = Number(task.seeds || 0);
@@ -4492,6 +4507,23 @@ function DebridHub(body, win) {
           'Peça #' + pd.firstPiece + ' · prioridade ' + pd.firstPiecePriority
             + ' · peers anunciando ' + pd.firstPieceAvailabilityPeers);
       }
+      if (pd && prev.firstAvailability !== Number(pd.firstPieceAvailabilityPeers)) {
+        const availability = Number(pd.firstPieceAvailabilityPeers);
+        addonMonitorAddEvent(availability > 0 ? 'info' : 'warning',
+          'Disponibilidade da primeira peça mudou',
+          'Peers anunciando: ' + availability + ' · seeds conectados: ' + (task ? task.seeds : 0));
+      }
+      if (pd && prev.firstPriority && prev.firstPriority !== String(pd.firstPiecePriority || '')) {
+        addonMonitorAddEvent('info', 'Prioridade nativa da primeira peça mudou',
+          prev.firstPriority + ' → ' + pd.firstPiecePriority);
+      }
+      if (pd && prev.windowStart !== Number(pd.windowStart)) {
+        addonMonitorAddEvent('info', 'Janela de prioridade avançou',
+          'Peça inicial da janela: #' + prev.windowStart + ' → #' + pd.windowStart);
+      }
+      if (task && prev.taskState && prev.taskState !== String(task.status || '')) {
+        addonMonitorAddEvent('info', 'Estado do torrent mudou', prev.taskState + ' → ' + task.status);
+      }
       const contig = Number(r.contiguousBytes || 0);
       if (contig >= prev.contiguous + 16 * 1024 * 1024) {
         addonMonitorAddEvent('success', 'Bytes contínuos avançaram', fmtSize(prev.contiguous) + ' → ' + fmtSize(contig));
@@ -4511,6 +4543,10 @@ function DebridHub(body, win) {
       requestAt: Number(r.lastRequestAt || 0),
       hlsStatus: Number(r.lastHlsResponseStatus || 0),
       firstHave: pd ? !!pd.firstPieceHave : null,
+      firstAvailability: pd ? Number(pd.firstPieceAvailabilityPeers) : null,
+      firstPriority: pd ? String(pd.firstPiecePriority || '') : '',
+      windowStart: pd ? Number(pd.windowStart) : -1,
+      taskState: task ? String(task.status || '') : '',
       contiguous: Number(r.contiguousBytes || 0),
       segments: Number(r.hlsSegments || 0),
       sent: Number(r.hlsHttpBytesSent || 0),
