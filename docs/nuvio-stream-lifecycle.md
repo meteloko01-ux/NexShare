@@ -118,3 +118,12 @@ that its native player decodes and renders the first frame.
 - The monitor also lists the first six selected-file pieces, making it possible to distinguish a missing first piece, a priority that did not stick, and a piece that connected peers do not advertise.
 - The availability metric counts connected peers that advertise a piece; libtorrent does not include seeders in that metric. A zero therefore must be interpreted alongside the displayed seed count.
 - This release adds observability only. It does not claim to fix swarm availability or establish successful playback on the physical LG TV.
+
+
+## v1.10.56 — Playback dashboard and diagnostic drawer
+
+- Replaced the plain-text Nuvio monitor with a summary dashboard and a six-stage view: request, metadata, first torrent piece, FFmpeg, HLS and TV delivery.
+- Added a swipe-open technical drawer with the active torrent, swarm, selected file, actual piece priorities and availability sample, FFmpeg input/output and exit state, HLS request status, User-Agent, cleanup configuration and raw activity API snapshot.
+- The browser keeps a bounded local event timeline for source/hash changes, request outcomes, metadata errors, first-piece completion, contiguous-byte progress, FFmpeg state changes and HLS segment delivery. Events are local to the web UI and are included in copied reports.
+- The complete diagnostic report combines the inferred failure stage, recent event history and a sanitized API snapshot. Magnet URLs are omitted from the report while the InfoHash is retained.
+- The metadata timeout setting is now clamped to 5,000–7,000 ms, matching the effective Nuvio Legacy 2.0.8 playback request limit. The dashboard's manual refresh continues to work when automatic polling is paused.
