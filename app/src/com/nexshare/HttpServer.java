@@ -399,10 +399,16 @@ public class HttpServer {
             case 404: return "Not Found";
             case 405: return "Method Not Allowed";
             case 409: return "Conflict";
+            case 410: return "Gone";
             case 412: return "Precondition Failed";
             case 416: return "Range Not Satisfiable";
             case 423: return "Locked";
             case 429: return "Too Many Requests";
+            case 500: return "Internal Server Error";
+            case 501: return "Not Implemented";
+            case 502: return "Bad Gateway";
+            case 503: return "Service Unavailable";
+            case 504: return "Gateway Timeout";
             case 507: return "Insufficient Storage";
             default: return code >= 500 ? "Internal Server Error" : "OK";
         }
