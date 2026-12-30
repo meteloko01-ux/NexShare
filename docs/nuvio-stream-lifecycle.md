@@ -110,3 +110,11 @@ that its native player decodes and renders the first frame.
 - The scraper cache setting now follows the UI contract: **0 = no cache**. When set to zero, every stream lookup fetches fresh results and neither returns nor stores an older cached list.
 - The Nuvio activity monitor now prints the actual selected-file piece-isolation state and the real current piece-window bounds/count/size. It no longer labels every torrent as a fixed 64-piece window.
 - The manual **Apagar temporários do addon agora** action still intentionally terminates all addon-owned temporary torrent sessions and removes their partial payload. Reopening a cleared source starts a new torrent session and must reacquire metadata and pieces from the swarm.
+
+
+## v1.10.55 — Native piece-state diagnostics
+
+- The addon monitor now reads the selected torrent's native libtorrent state for the first piece and the current streaming-window piece: verified presence, actual piece priority, and the number of connected peers advertising that piece.
+- The monitor also lists the first six selected-file pieces, making it possible to distinguish a missing first piece, a priority that did not stick, and a piece that connected peers do not advertise.
+- The availability metric counts connected peers that advertise a piece; libtorrent does not include seeders in that metric. A zero therefore must be interpreted alongside the displayed seed count.
+- This release adds observability only. It does not claim to fix swarm availability or establish successful playback on the physical LG TV.
