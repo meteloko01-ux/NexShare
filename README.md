@@ -444,7 +444,7 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 
 ## Fork maintenance notes
 
-This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.55** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.56** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 
@@ -462,3 +462,11 @@ The upstream repository and this fork currently have no root-level `LICENSE` fil
 - The Root edition executes shell commands as uid 0 at your request. The terminal,
   app manager and installer act on the device with full privileges — use them as
   carefully as any root tool.
+
+
+### v1.10.56 — Nuvio diagnostic dashboard
+- Replace the raw text monitor with a compact playback dashboard showing the active file, swarm, contiguous download, FFmpeg output, HLS delivery and six-stage playback path.
+- Add a swipe-open technical drawer with full torrent/peer/piece/priority, FFmpeg, HLS/HTTP, cleanup and client details; include the native first-piece sample and raw API snapshot.
+- Add a local event timeline for source changes, request outcomes, metadata errors, first-piece availability, contiguous progress, FFmpeg state and HLS delivery.
+- Add copyable full diagnostic reports (snapshot + diagnosis + recent events), raw JSON copy, history reset and a pause/resume control for automatic polling.
+- Correct the metadata timeout control to the effective 5,000–7,000 ms range used by the Nuvio Legacy 2.0.8 request path. Manual refresh remains available when polling is paused.
