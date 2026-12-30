@@ -673,23 +673,33 @@ public class TorrentEngine {
             }
 
             // The maintenance worker slides this window every 700 ms. Completed pieces
-            // behind the frontier remain on disk. Do not give the whole 64 MiB window
-            // TOP_PRIORITY: that creates a flat tie and lets picker heuristics spend
-            // bandwidth on later pieces while the first missing piece is still absent.
-            // Keep one exact frontier piece at 7, the next two at 6, the next three at 5,
-            // and the remainder at normal priority as a bounded throughput buffer.
-            // We intentionally avoid native piece deadlines here: this libtorrent4j
-            // build previously crashed on deadline/range calls for unusual torrents.
-            for (int piece = frontier; piece <= end; piece++) {
-                if (h.havePiece(piece)) continue;
-                int distance = piece - frontier;
-                Priority desired;
-                if (distance == 0) desired = Priority.TOP_PRIORITY;
-                else if (distance <= 2) desired = Priority.SIX;
-                else if (distance <= 5) desired = Priority.FIVE;
-                else desired = Priority.DEFAULT;
-                if (h.piecePriority(piece) != desired) {
-                    h.piecePriority(piece, desired);
+            // behind the frontier remain on disk. The gradient is deliberately limited
+            // to addon-owned ephemeral sessions: keep normal Torrent Player/Downloader
+            // behavior unchanged while preventing a flat TOP_PRIORITY tie in Nuvio.
+            if (isolate) {
+                // Keep one exact frontier piece at 7, the next two at 6, the next three at 5,
+                // and the remainder at normal priority as a bounded throughput buffer.
+                // Avoid native piece deadlines here: this libtorrent4j build previously
+                // crashed on deadline/range calls for unusual torrents.
+                for (int piece = frontier; piece <= end; piece++) {
+                    if (h.havePiece(piece)) continue;
+                    int distance = piece - frontier;
+                    Priority desired;
+                    if (distance == 0) desired = Priority.TOP_PRIORITY;
+                    else if (distance <= 2) desired = Priority.SIX;
+                    else if (distance <= 5) desired = Priority.FIVE;
+                    else desired = Priority.DEFAULT;
+                    if (h.piecePriority(piece) != desired) {
+                        h.piecePriority(piece, desired);
+                    }
+                }
+            } else {
+                // Preserve the previous full-window priority for explicit Torrent Player
+                // sessions and non-addon torrents; this fix targets Nuvio's isolated path.
+                for (int piece = frontier; piece <= end; piece++) {
+                    if (!h.havePiece(piece) && h.piecePriority(piece) != Priority.TOP_PRIORITY) {
+                        h.piecePriority(piece, Priority.TOP_PRIORITY);
+                    }
                 }
             }
 
@@ -756,7 +766,7 @@ public class TorrentEngine {
 
             out.put("fileIndex", file);
             out.put("priorityStrategy", t.fromAddon && t.ephemeral
-                ? "frontier-gradient-v1" : "native-file-priority");
+                ? "frontier-gradient-v1" : "full-window-top-priority");
             out.put("firstPiece", first);
             out.put("lastPiece", last);
             out.put("firstPieceHave", h.havePiece(first));
