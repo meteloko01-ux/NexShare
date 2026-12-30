@@ -127,3 +127,13 @@ that its native player decodes and renders the first frame.
 - The browser keeps a bounded local event timeline for source/hash changes, request outcomes, metadata errors, first-piece completion, contiguous-byte progress, FFmpeg state changes and HLS segment delivery. Events are local to the web UI and are included in copied reports.
 - The complete diagnostic report combines the inferred failure stage, recent event history and a sanitized API snapshot. Magnet URLs are omitted from the report while the InfoHash is retained.
 - The metadata timeout setting is now clamped to 5,000–7,000 ms, matching the effective Nuvio Legacy 2.0.8 playback request limit. The dashboard's manual refresh continues to work when automatic polling is paused.
+
+
+## v1.10.57 — Startup piece scheduling and selection consistency
+
+- The addon-only 64 MiB look-ahead window now uses a priority gradient instead of marking every incomplete piece TOP_PRIORITY. The first missing piece at the contiguous frontier receives priority 7, the next two receive 6, the next three receive 5, and the remaining pieces in the bounded window keep normal priority.
+- The gradient is re-applied by the existing 700 ms torrent-maintenance worker and is calculated from the verified contiguous frontier. Completed pieces are left untouched; pieces outside the isolated window remain ignored as before.
+- Native piece deadlines and sequential ranges remain disabled. The project removed those calls after reports of native aborts on unusual torrents with the bundled libtorrent4j 2.1.0-39; this release does not reintroduce them.
+- Nuvio file selection is now performed inside the single confirmed prioritizeFile() operation. The previous setSelection() followed immediately by prioritizeFile() could invoke native prioritizeFiles() twice during startup, despite the project's known .part-file race.
+- Diagnostics expose `priorityStrategy=frontier-gradient-v1` and explicitly distinguish peers advertising a piece from peers actually sending its blocks. An advertised-piece count is not an upload/unchoke guarantee.
+- This is a safer scheduling change based on the observed "bytes received, zero contiguous bytes" symptom. It does not guarantee a remote peer will upload the first piece, and physical playback remains to be validated.
