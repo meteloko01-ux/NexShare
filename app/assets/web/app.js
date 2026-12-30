@@ -4399,6 +4399,13 @@ function DebridHub(body, win) {
       reason: 'O libtorrent marca a primeira peça como completa, mas o leitor do arquivo ainda calcula zero bytes contínuos. Isso é uma inconsistência entre a peça, o arquivo selecionado ou a leitura do arquivo.',
       next: 'Copie o relatório completo. Precisamos conferir fileIndex, caminho selecionado, tamanho e estado nativo das peças.'
     };
+    if (pd && !pd.firstPieceHave && contiguous === 0
+        && Number(pd.firstPieceAvailabilityPeers) > 0
+        && (Number(r.fileBytes || 0) > 0 || Number(task && task.speed || r.torrentSpeed || 0) > 0)) return {
+      level: 'warn', title: 'Primeira peça não avança enquanto outras recebem dados',
+      reason: 'O torrent já recebeu dados ou mantém velocidade, e peers conectados anunciam a primeira peça, mas ela ainda não foi verificada. Disponibilidade significa que o peer anunciou a peça; não prova que esteja desimpedido/unchoked ou enviando os blocos dela. Os bytes recebidos podem ser de peças posteriores.',
+      next: 'A escada de prioridades frontier-gradient-v1 deixa a peça da ponta acima das seguintes. Confira a amostra das seis peças e observe se a primeira muda para completa; se ficar parada, a investigação passa para pedidos/blocos e estado dos peers.'
+    };
     if (pd && !pd.firstPieceHave) {
       const avail = Number(pd.firstPieceAvailabilityPeers);
       const seeds = Number(task.seeds || 0);
@@ -4624,6 +4631,7 @@ function DebridHub(body, win) {
     if (task && task.streaming) {
       children.push(addonMonitorPanel('PEÇAS NATIVAS / PRIORIDADE REAL', [
         addonMonitorKV('Isolamento', task.pieceIsolationReady ? 'Ativo' : 'Pendente'),
+        addonMonitorKV('Estratégia de prioridade', pd && pd.priorityStrategy || 'Não informada'),
         addonMonitorKV('Arquivo isolado', task.pieceWindowFile),
         addonMonitorKV('Janela', task.pieceWindowStart + '–' + task.pieceWindowEnd),
         addonMonitorKV('Peças na janela', task.pieceWindowPieces),
