@@ -4240,12 +4240,9 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
 
-        if (task.fromAddon) {
-            if (task.selected == null || task.selected.length != 1 || task.selected[0] != index) {
-                engine.setSelection(task, new int[]{index});
-            }
-            task.awaitingSelection = false;
-        }
+        // prioritizeFile(..., confirm=true) selects the one addon file and applies
+        // native file/piece priorities atomically. Calling setSelection() here first
+        // would run prioritizeFiles() twice and recreate the native part-file state.
         engine.prioritizeFile(task, index, task.fromAddon || task.awaitingSelection);
         dm.resume(task.id);
         dm.save();
