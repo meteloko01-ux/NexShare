@@ -4119,7 +4119,7 @@ function DebridHub(body, win) {
       '.nxm-title{font-size:22px;line-height:1.2;font-weight:800;margin-top:5px;color:#f4f8fc}',
       '.nxm-subtitle{font-size:12px;color:#9fb2c5;margin-top:6px;line-height:1.5;overflow-wrap:anywhere}',
       '.nxm-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #38536c;border-radius:999px;background:#14283b;color:#c8dded;font-size:10px;font-weight:800;letter-spacing:.6px;white-space:nowrap}',
-      '.nxm-chip.ok{background:#0d332c;border-color:#17604e;color:#9cf0ce}',
+      '.nxm-chip.ok,.nxm-chip.success{background:#0d332c;border-color:#17604e;color:#9cf0ce}',
       '.nxm-chip.warn{background:#3a2c12;border-color:#7a5b1e;color:#f7d58b}',
       '.nxm-chip.bad{background:#3d1c25;border-color:#7f2e42;color:#ffb3c0}',
       '.nxm-chip.info{background:#172c43;border-color:#365c7b;color:#b5d9f5}',
