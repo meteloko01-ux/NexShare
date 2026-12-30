@@ -137,3 +137,13 @@ that its native player decodes and renders the first frame.
 - Nuvio file selection is now performed inside the single confirmed prioritizeFile() operation. The previous setSelection() followed immediately by prioritizeFile() could invoke native prioritizeFiles() twice during startup, despite the project's known .part-file race.
 - Diagnostics expose `priorityStrategy=frontier-gradient-v1` and explicitly distinguish peers advertising a piece from peers actually sending its blocks. An advertised-piece count is not an upload/unchoke guarantee.
 - This is a safer scheduling change based on the observed "bytes received, zero contiguous bytes" symptom. It does not guarantee a remote peer will upload the first piece, and physical playback remains to be validated.
+
+
+## v1.10.58 — First-piece queue and integrity diagnostics
+
+- `pieceDiagnostics` now queries the native libtorrent partial-piece download queue and reports whether each of the first six selected-file pieces is queued, with block counts (finished, writing and requested).
+- The addon activity response includes total partial-queue entries and detailed counters for the first piece, allowing a report to distinguish a piece that the picker never scheduled from one with outstanding requests.
+- The native alert listener now records bounded per-torrent `PIECE_FINISHED` and `HASH_FAILED` events. The monitor reports lifetime event totals and the most recent 48 piece events, with recent counts for the selected file's first piece.
+- Diagnostic classification uses that evidence to distinguish: not in download queue; requests pending without finished/writing blocks; blocks progressing but piece not yet complete; and hash verification failures.
+- No timeout or native deadline policy is changed by this diagnostic release.
+- The mobile monitor now has a fixed viewport height, a single inner scrollable drawer body with `min-height:0`, a non-scrolling header and no nested scroll box for raw JSON. This prevents the parent catalogue/window from consuming vertical swipes intended for technical details.
