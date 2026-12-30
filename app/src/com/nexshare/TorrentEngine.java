@@ -12,9 +12,12 @@ import org.libtorrent4j.FileStorage;
 import org.libtorrent4j.Vectors;
 import org.libtorrent4j.alerts.Alert;
 import org.libtorrent4j.alerts.AlertType;
+import org.libtorrent4j.alerts.HashFailedAlert;
+import org.libtorrent4j.alerts.PieceFinishedAlert;
 import org.libtorrent4j.alerts.SaveResumeDataAlert;
 import org.libtorrent4j.alerts.TorrentAlert;
 import org.libtorrent4j.Priority;
+import org.libtorrent4j.PartialPieceInfo;
 import org.libtorrent4j.SessionHandle;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
@@ -51,6 +54,8 @@ public class TorrentEngine {
     private final File sharedTorrentDir;
     private final Set<String> pendingMetadataSaves =
         Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final ConcurrentHashMap<String, PieceEventHistory> pieceEventHistory =
+        new ConcurrentHashMap<>();
 
     public TorrentEngine(Context ctx) throws IOException {
         torrentDir = new File(ctx.getFilesDir(), "torrents");
@@ -94,6 +99,8 @@ public class TorrentEngine {
             @Override public int[] types() {
                 return new int[] {
                     AlertType.METADATA_RECEIVED.swig(),
+                    AlertType.PIECE_FINISHED.swig(),
+                    AlertType.HASH_FAILED.swig(),
                     AlertType.SAVE_RESUME_DATA.swig(),
                     AlertType.SAVE_RESUME_DATA_FAILED.swig()
                 };
@@ -109,6 +116,12 @@ public class TorrentEngine {
                                 h.saveResumeData(TorrentHandle.SAVE_INFO_DICT);
                             }
                         }
+                    } else if (alert.type() == AlertType.PIECE_FINISHED) {
+                        PieceFinishedAlert a = (PieceFinishedAlert) alert;
+                        recordPieceEvent(a.handle(), "piece_finished", a.pieceIndex());
+                    } else if (alert.type() == AlertType.HASH_FAILED) {
+                        HashFailedAlert a = (HashFailedAlert) alert;
+                        recordPieceEvent(a.handle(), "hash_failed", a.pieceIndex());
                     } else if (alert.type() == AlertType.SAVE_RESUME_DATA) {
                         AddTorrentParams params = ((SaveResumeDataAlert) alert).params();
                         String hash = params.getInfoHashes().getBest().toHex();
@@ -126,6 +139,71 @@ public class TorrentEngine {
             }
         });
         session.startDht();
+    }
+
+    private static final class PieceEvent {
+        final String type;
+        final int piece;
+        final long at;
+        PieceEvent(String type, int piece, long at) {
+            this.type = type; this.piece = piece; this.at = at;
+        }
+    }
+
+    private static final class PieceEventHistory {
+        private final java.util.ArrayDeque<PieceEvent> recent = new java.util.ArrayDeque<>();
+        private int finishedTotal;
+        private int hashFailedTotal;
+        synchronized void add(String type, int piece) {
+            if ("piece_finished".equals(type)) finishedTotal++;
+            else if ("hash_failed".equals(type)) hashFailedTotal++;
+            recent.addLast(new PieceEvent(type, piece, System.currentTimeMillis()));
+            while (recent.size() > 48) recent.removeFirst();
+        }
+        synchronized org.json.JSONObject snapshot(int firstPiece) {
+            org.json.JSONObject out = new org.json.JSONObject();
+            org.json.JSONArray events = new org.json.JSONArray();
+            int firstFinished = 0, firstHashFailed = 0;
+            try {
+                out.put("pieceFinishedTotal", finishedTotal);
+                out.put("hashFailedTotal", hashFailedTotal);
+                for (PieceEvent e : recent) {
+                    org.json.JSONObject item = new org.json.JSONObject();
+                    item.put("type", e.type);
+                    item.put("piece", e.piece);
+                    item.put("at", e.at);
+                    events.put(item);
+                    if (e.piece == firstPiece) {
+                        if ("piece_finished".equals(e.type)) firstFinished++;
+                        else if ("hash_failed".equals(e.type)) firstHashFailed++;
+                    }
+                }
+                out.put("firstPieceFinishedRecent", firstFinished);
+                out.put("firstPieceHashFailedRecent", firstHashFailed);
+                out.put("recent", events);
+            } catch (Exception ignored) { }
+            return out;
+        }
+    }
+
+    private void recordPieceEvent(TorrentHandle handle, String type, int piece) {
+        if (handle == null || !handle.isValid()) return;
+        try {
+            String hash = handle.infoHash().toHex();
+            PieceEventHistory history = pieceEventHistory.get(hash);
+            if (history == null) {
+                history = new PieceEventHistory();
+                PieceEventHistory previous = pieceEventHistory.putIfAbsent(hash, history);
+                if (previous != null) history = previous;
+            }
+            history.add(type, piece);
+            if (pieceEventHistory.size() > 128) {
+                for (String key : pieceEventHistory.keySet()) {
+                    if (pieceEventHistory.size() <= 96) break;
+                    if (!key.equals(hash)) pieceEventHistory.remove(key);
+                }
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** Info-hash of a magnet or .torrent, without adding it to the session. */
@@ -753,6 +831,15 @@ public class TorrentEngine {
                 ? Math.min(last, t.addonPieceWindowStart) : first;
             int[] availability = h.pieceAvailability();
             int sampleEnd = Math.min(last, first + 5);
+            java.util.HashMap<Integer, PartialPieceInfo> partialByPiece = new java.util.HashMap<>();
+            int downloadQueueEntries = 0;
+            try {
+                java.util.ArrayList<PartialPieceInfo> queue = h.getDownloadQueue();
+                downloadQueueEntries = queue.size();
+                for (PartialPieceInfo partial : queue) {
+                    partialByPiece.put(partial.pieceIndex(), partial);
+                }
+            } catch (Throwable ignored) { }
             org.json.JSONArray sample = new org.json.JSONArray();
             for (int piece = first; piece <= sampleEnd; piece++) {
                 org.json.JSONObject item = new org.json.JSONObject();
@@ -761,12 +848,28 @@ public class TorrentEngine {
                 item.put("priority", String.valueOf(h.piecePriority(piece)));
                 item.put("availabilityPeers", availability != null && piece < availability.length
                     ? availability[piece] : -1);
+                PartialPieceInfo partial = partialByPiece.get(piece);
+                item.put("queued", partial != null);
+                item.put("blocksInPiece", partial != null ? partial.blocksInPiece() : 0);
+                item.put("blocksFinished", partial != null ? partial.finished() : 0);
+                item.put("blocksWriting", partial != null ? partial.writing() : 0);
+                item.put("blocksRequested", partial != null ? partial.requested() : 0);
                 sample.put(item);
             }
 
             out.put("fileIndex", file);
             out.put("priorityStrategy", t.fromAddon && t.ephemeral
                 ? "frontier-gradient-v1" : "full-window-top-priority");
+            PartialPieceInfo firstPartial = partialByPiece.get(first);
+            out.put("downloadQueueEntries", downloadQueueEntries);
+            out.put("firstPieceQueued", firstPartial != null);
+            out.put("firstPieceBlocksInPiece", firstPartial != null ? firstPartial.blocksInPiece() : 0);
+            out.put("firstPieceBlocksFinished", firstPartial != null ? firstPartial.finished() : 0);
+            out.put("firstPieceBlocksWriting", firstPartial != null ? firstPartial.writing() : 0);
+            out.put("firstPieceBlocksRequested", firstPartial != null ? firstPartial.requested() : 0);
+            PieceEventHistory pieceHistory = pieceEventHistory.get(t.hash == null ? "" : t.hash);
+            out.put("pieceEvents", pieceHistory != null
+                ? pieceHistory.snapshot(first) : new org.json.JSONObject());
             out.put("firstPiece", first);
             out.put("lastPiece", last);
             out.put("firstPieceHave", h.havePiece(first));
