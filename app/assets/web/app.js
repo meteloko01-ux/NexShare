@@ -4399,13 +4399,34 @@ function DebridHub(body, win) {
       reason: 'O libtorrent marca a primeira peça como completa, mas o leitor do arquivo ainda calcula zero bytes contínuos. Isso é uma inconsistência entre a peça, o arquivo selecionado ou a leitura do arquivo.',
       next: 'Copie o relatório completo. Precisamos conferir fileIndex, caminho selecionado, tamanho e estado nativo das peças.'
     };
+    if (pd && Number(pd.pieceEvents && pd.pieceEvents.firstPieceHashFailedRecent || 0) > 0) return {
+      level: 'bad', title: 'A primeira peça está falhando na verificação de hash',
+      reason: 'O libtorrent registrou falha de integridade para a peça inicial. Ela pode estar sendo recebida, mas os dados não passam na verificação e precisam ser baixados novamente. Confira o histórico de eventos de peça.',
+      next: 'Compare o contador de falhas de hash, os eventos recentes e a fila de blocos. Isso aponta para dados inválidos/retransmissões, não para FFmpeg ou para o decodificador da LG.'
+    };
     if (pd && !pd.firstPieceHave && contiguous === 0
         && Number(pd.firstPieceAvailabilityPeers) > 0
-        && (Number(r.fileBytes || 0) > 0 || Number(task && task.speed || r.torrentSpeed || 0) > 0)) return {
-      level: 'warn', title: 'Primeira peça não avança enquanto outras recebem dados',
-      reason: 'O torrent já recebeu dados ou mantém velocidade, e peers conectados anunciam a primeira peça, mas ela ainda não foi verificada. Disponibilidade significa que o peer anunciou a peça; não prova que esteja desimpedido/unchoked ou enviando os blocos dela. Os bytes recebidos podem ser de peças posteriores.',
-      next: 'A escada de prioridades frontier-gradient-v1 deixa a peça da ponta acima das seguintes. Confira a amostra das seis peças e observe se a primeira muda para completa; se ficar parada, a investigação passa para pedidos/blocos e estado dos peers.'
-    };
+        && (Number(r.fileBytes || 0) > 0 || Number(task && task.speed || r.torrentSpeed || 0) > 0)) {
+      const queued = !!pd.firstPieceQueued;
+      const requested = Number(pd.firstPieceBlocksRequested || 0);
+      const finished = Number(pd.firstPieceBlocksFinished || 0);
+      const writing = Number(pd.firstPieceBlocksWriting || 0);
+      if (!queued) return {
+        level: 'bad', title: 'A peça zero não entrou na fila de blocos',
+        reason: 'Há peers anunciando a primeira peça e o torrent recebe dados, mas o snapshot nativo não mostra a peça zero na fila de download parcial. Isso aponta para o agendador/picker ou para uma restrição de seleção/prioridade antes de qualquer transferência de blocos dessa peça.',
+        next: 'O relatório agora inclui a fila nativa de peças parciais e os eventos de conclusão/falha. Compare a primeira peça com as seguintes para localizar a decisão do picker.'
+      };
+      if (requested > 0 && finished === 0 && writing === 0) return {
+        level: 'warn', title: 'Blocos da primeira peça solicitados, mas nenhum terminou',
+        reason: 'A peça zero está na fila e possui ' + requested + ' bloco(s) solicitado(s), porém nenhum foi concluído ou gravado no snapshot. Isso desloca a suspeita para entrega dos peers, choke/unchoke, timeout ou pedidos que ficam pendentes.',
+        next: 'Confira os eventos de timeout/falha e repita o snapshot após alguns segundos. A fila distingue falta de agendamento de falta de resposta do swarm.'
+      };
+      return {
+        level: 'warn', title: 'A primeira peça está parcialmente em transferência',
+        reason: 'A fila nativa mostra ' + finished + ' bloco(s) concluído(s), ' + writing + ' gravando e ' + requested + ' solicitado(s), de ' + Number(pd.firstPieceBlocksInPiece || 0) + ' blocos. A peça ainda não passou pela verificação final, então o leitor contínuo permanece em zero.',
+        next: 'Observe se os contadores de blocos avançam e se aparece o evento piece_finished. Não é necessário mexer no FFmpeg enquanto a peça inicial não for validada.'
+      };
+    }
     if (pd && !pd.firstPieceHave) {
       const avail = Number(pd.firstPieceAvailabilityPeers);
       const seeds = Number(task.seeds || 0);
@@ -4640,12 +4661,28 @@ function DebridHub(body, win) {
         addonMonitorKV('Primeira peça completa', pd ? (pd.firstPieceHave ? 'Sim' : 'Não') : '—'),
         addonMonitorKV('Prioridade da primeira', pd && pd.firstPiecePriority),
         addonMonitorKV('Peers anunciando primeira', pd && pd.firstPieceAvailabilityPeers),
+        addonMonitorKV('Primeira peça na fila nativa', pd ? (pd.firstPieceQueued ? 'Sim' : 'Não') : '—'),
+        addonMonitorKV('Blocos da primeira peça', pd ? (pd.firstPieceBlocksFinished + ' concluídos · ' + pd.firstPieceBlocksWriting + ' gravando · ' + pd.firstPieceBlocksRequested + ' solicitados / ' + pd.firstPieceBlocksInPiece) : '—'),
+        addonMonitorKV('Falhas de hash da primeira', pd && pd.pieceEvents && pd.pieceEvents.firstPieceHashFailedRecent || 0),
+        addonMonitorKV('Fila parcial do torrent', pd && pd.downloadQueueEntries),
         addonMonitorKV('Peça da janela', pd && '#' + pd.windowStart),
         addonMonitorKV('Peça da janela completa', pd ? (pd.windowStartHave ? 'Sim' : 'Não') : '—'),
         addonMonitorKV('Prioridade da janela', pd && pd.windowStartPriority),
         addonMonitorKV('Peers anunciando janela', pd && pd.windowStartAvailabilityPeers),
+        addonMonitorKV('Eventos de peças concluídas', pd && pd.pieceEvents && pd.pieceEvents.pieceFinishedTotal || 0),
+        addonMonitorKV('Falhas de hash no torrent', pd && pd.pieceEvents && pd.pieceEvents.hashFailedTotal || 0),
         addonMonitorKV('Erro do diagnóstico', pd && pd.error)
-      ], 'A disponibilidade conta peers conectados que anunciam uma peça; seeders não entram nessa métrica.'));
+      ], 'A disponibilidade é uma indicação do swarm. A fila nativa mostra se a peça recebeu pedidos de blocos; eventos registram conclusões e falhas de hash.'));
+
+      if (pd && pd.pieceEvents && Array.isArray(pd.pieceEvents.recent) && pd.pieceEvents.recent.length) {
+        const recentPieceEvents = pd.pieceEvents.recent.slice(-12).reverse();
+        children.push(addonMonitorPanel('EVENTOS NATIVOS DAS PEÇAS', [
+          addonMonitorKV('Último evento', recentPieceEvents[0].type),
+          addonMonitorKV('Última peça afetada', '#' + recentPieceEvents[0].piece),
+          addonMonitorKV('Falhas de hash da peça inicial', pd.pieceEvents.firstPieceHashFailedRecent || 0),
+          addonMonitorKV('Conclusões da peça inicial', pd.pieceEvents.firstPieceFinishedRecent || 0)
+        ], recentPieceEvents.map(e => new Date(e.at).toLocaleTimeString() + ' · ' + e.type + ' · peça #' + e.piece).join('\\n')));
+      }
 
       if (pd && Array.isArray(pd.sample)) {
         const sample = el('div', { style: { marginTop: '9px' } },
