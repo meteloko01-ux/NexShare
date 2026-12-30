@@ -6,6 +6,9 @@ libs/*.jar
 
 # Signing material — never publish
 *.keystore
+*.p12
+*.pfx
+*.jks
 keystore.pass
 *.idsig
 

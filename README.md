@@ -394,7 +394,7 @@ the network drive.
 
 ## Known limitations
 
-- **HTTP without encryption**: WebDAV runs over plain HTTP on your local Wi-Fi network. Always keep PIN protection enabled, especially on shared Wi-Fi networks. Over the internet always use the tunnel's HTTPS URL.
+- **HTTP without encryption**: WebDAV can run over plain HTTP on your local Wi-Fi network. Always keep PIN protection enabled, especially on shared Wi-Fi networks. Over the internet always use the tunnel's HTTPS URL. Local HTTPS uses the per-install certificate described above.
 - **No SMB**: Pure Java implementation without external native SMB/Samba libraries. WebDAV is used because it runs on standard HTTP/1.1 and integrates natively with Windows File Explorer.
 - **Windows WebClient file size limit**: The native Windows WebClient service has a hard architectural cap of 4 GB (`0xffffffff` bytes) for single file transfers over WebDAV. To transfer files larger than 4 GB, use **RaiDrive** or the NexShare web interface (File Station).
 - **Small files performance**: Because WebDAV issues HTTP round-trips for metadata (`PROPFIND`) on each file/folder, browsing directories with thousands of small files will be slower than a local disk.
@@ -423,6 +423,13 @@ Output: `dist/NexShare-v<version>.apk` and `dist/NexShare-Root-v<version>.apk`.
 The build runs `aapt2 → javac → d8 → zipalign → apksigner` directly. A signing
 keystore is generated on first build and kept in `.tools/` (git-ignored).
 
+The security-test workflow can reuse a stable test signing key when these optional
+GitHub Actions secrets are configured: `NEXSHARE_TEST_KEYSTORE_BASE64` (the Base64
+contents of a PKCS#12/JKS-compatible Android signing keystore) and
+`NEXSHARE_TEST_KEYSTORE_PASSWORD`. Without them, CI creates a temporary signing key;
+remove the previous `com.nexshare.securitytest` test app before installing a later
+artifact. The production package `com.nexshare` is not replaced.
+
 ## Project layout
 
 ```
@@ -434,6 +441,18 @@ build.ps1 / setup.ps1        Gradle-less build + toolchain bootstrap
 desktop/                     Windows debrid client (PowerShell, no install)
 libs/                        libtorrent4j jars + cloudflared + busybox (fetched by setup.ps1)
 ```
+
+## Fork maintenance notes
+
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.52** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+
+The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
+
+Local HTTPS uses a self-signed identity generated separately on each installation and stored in Android's private app directory. Use the app's certificate download (`/api/cert`) on a device that must trust local HTTPS/WebDAV. Reinstalling the app or clearing its data creates a new certificate, so clients may need to import it again. The private key is not included in the APK or repository.
+
+## License status
+
+The upstream repository and this fork currently have no root-level `LICENSE` file. Public visibility on GitHub does not by itself grant permission to reuse or redistribute the original project code. Third-party components retain the licenses named in their notices; do not assume that the whole application is MIT, Apache-2.0, or another license until the copyright holders choose one.
 
 ## Notes & safety
 

@@ -118,7 +118,7 @@ public class WebDavHandler implements HttpServer.Handler {
     // ---------- authentication ----------
 
     private boolean authenticate(HttpServer.Request req, HttpServer.Response res) throws IOException {
-        // NEXSHARE_AUTH_FIX_V3: strict username/password mode; preserve PIN-mode clients.
+        // Keep password mode strict while retaining compatibility with PIN-mode clients.
         String mode = Settings.authMode(ctx);
         if (Settings.MODE_NONE.equals(mode)) return true;
 

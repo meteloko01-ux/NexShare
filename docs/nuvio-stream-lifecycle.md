@@ -83,3 +83,13 @@ that its native player decodes and renders the first frame.
 - The manual cleanup action removes only tasks marked fromAddon and ephemeral. It does not remove regular Download Station tasks, user-created Torrent Player sessions, or files in Download/NexShare.
 - HLS session folders left behind by a process crash are removed when the next process creates its first HLS session; active HLS sessions are process-local and are not resumed after a restart.
 - The Nuvio 2.0.8 addon protocol does not expose a reliable playback-ended/100%-watched callback. Automatic cleanup therefore uses inactivity (no further HLS/player HTTP requests) as its completion signal. A long pause exceeding the configured window is indistinguishable from ending playback and can trigger deletion.
+
+
+## v1.10.52 — Per-install HTTPS identity
+
+- Removed the shared PKCS#12 private key and its fixed password from the APK assets.
+- On first service start, the app generates a unique RSA certificate/key pair and stores the PKCS#12 file under its private internal files directory. The keystore password is randomly generated and stored only in app-private preferences.
+- The local HTTPS listener uses that installation-specific identity. `/api/cert` now exports the matching public certificate, including the local hostname, loopback names and the LAN IPv4 address available when the identity is first created.
+- Android cloud backup is disabled so the private TLS identity is not copied to another installation through app backup.
+- Existing Windows/WebDAV clients that trusted the old bundled certificate must import the new certificate from `/api/cert`. Cloudflare's public HTTPS endpoint is unaffected.
+- The previously bundled key must be considered compromised. Removing its asset from the current tree does not erase old Git history; the new code no longer uses or trusts that key.

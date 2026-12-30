@@ -182,7 +182,7 @@ public class WebApi implements HttpServer.Handler {
         if (p.equals("/.well-known/security.txt")) {
             res.header("Cache-Control", "public, max-age=86400");
             res.text(200, "text/plain; charset=utf-8",
-                "Contact: https://github.com/JonyGOi/NexShare/security\nExpires: 2030-01-01T00:00:00.000Z\nPreferred-Languages: pt, en\n");
+                "Contact: https://github.com/meteloko01-ux/NexShare/security\nExpires: 2027-12-30T23:59:59.000Z\nPreferred-Languages: pt, en\n");
             return;
         }
         if (p.equals("/api/cert")) {
@@ -1509,17 +1509,10 @@ public class WebApi implements HttpServer.Handler {
     // ---------- webdav ----------
 
     private void serveCert(HttpServer.Response res) throws IOException {
-        try (InputStream in = ctx.getAssets().open("nexshare.crt")) {
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            byte[] data = bo.toByteArray();
-            res.header("Content-Disposition", "attachment; filename=\"nexshare-ca.crt\"");
-            res.bytes(200, "application/x-x509-ca-cert", data);
-        } catch (Exception e) {
-            res.error(404, "certificate not found");
-        }
+        byte[] data = TlsIdentity.certificatePem(ctx);
+        res.header("Cache-Control", "no-store");
+        res.header("Content-Disposition", "attachment; filename=\"nexshare-ca.crt\"");
+        res.bytes(200, "application/x-x509-ca-cert", data);
     }
 
     private void serveWebdavReg(HttpServer.Response res) throws IOException {
