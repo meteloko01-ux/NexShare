@@ -83,3 +83,19 @@ Use **Copiar relatório completo** from the addon monitor. The most useful field
 - Confirmed by the recent logs: one source had no peers/seeds when its metadata deadline expired; a different source had peers/seeds and transfer speed while its first piece and contiguous bytes were still zero.
 - Plausible but not yet proven: tracker/DHT reachability issues for the metadata timeout, unchoked/slow peer behavior for the missing first piece, Android disk contention, and LG client/decoder limitations.
 - Not established without device testing: that all sources can start, that the new priority gradient fixes every swarm, or that the physical LG can play every container/codec combination.
+
+
+## v1.10.58: determine why the first piece is stalled
+
+The current diagnostics include the native partial download queue. For the selected file's first six pieces, inspect:
+- `queued`: whether the piece has a partial download/active request entry;
+- `blocksRequested`: blocks currently requested from peers;
+- `blocksFinished`: blocks received and complete;
+- `blocksWriting`: blocks waiting for/on disk write;
+- recent `piece_finished` / `hash_failed` events and per-piece hash-failure counts.
+
+Interpretation:
+- First piece not queued, while later pieces are queued/complete and availability is nonzero: the picker/priority/selection state is not scheduling the frontier as expected.
+- First piece queued, requested > 0, finished/writing = 0 over repeated snapshots: requests are pending but blocks are not arriving; inspect peer choke/unchoke, request timeout and peer disconnect telemetry.
+- Finished/writing increases but `havePiece` remains false: the piece is still incomplete or its disk write/hash check has not completed.
+- Repeated `hash_failed` for the first piece: peers sent bytes, but the piece failed integrity verification and is being retried.
