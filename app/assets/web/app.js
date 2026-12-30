@@ -4452,6 +4452,24 @@ function DebridHub(body, win) {
     const err = String(r.lastError || (task && task.error) || '');
     if (!prev) {
       addonMonitorAddEvent('info', 'Monitor conectado', 'Primeira leitura de /api/addon/activity.');
+      if (hash) addonMonitorAddEvent('info', 'Fonte atual no primeiro snapshot', 'InfoHash: ' + hash);
+      if (Number(r.lastRequestAt || 0)) addonMonitorAddEvent('info', 'Pedido já estava registrado', String(r.lastStatus || 'Pedido recebido pelo NexShare.'));
+      if (err) addonMonitorAddEvent('error', 'Erro já presente no primeiro snapshot', err);
+      if (pd) addonMonitorAddEvent(pd.firstPieceHave ? 'success' : 'warning',
+        pd.firstPieceHave ? 'Primeira peça já estava completa' : 'Primeira peça ainda faltava',
+        'Peça #' + pd.firstPiece + ' · prioridade ' + pd.firstPiecePriority
+          + ' · peers anunciando ' + pd.firstPieceAvailabilityPeers);
+      if (Number(r.lastHlsResponseStatus || 0)) {
+        const initialCode = Number(r.lastHlsResponseStatus);
+        addonMonitorAddEvent(initialCode >= 400 ? 'warning' : 'info',
+          'Última resposta HLS no primeiro snapshot: HTTP ' + initialCode,
+          String(r.lastHlsRequest || 'Recurso HLS'));
+      }
+      if (Number(r.ffmpegInputBytes || 0) > 0 || Number(r.hlsSegments || 0) > 0) {
+        addonMonitorAddEvent('success', 'Conversão já havia avançado', fmtSize(r.ffmpegInputBytes || 0)
+          + ' lidos · ' + (r.hlsSegments || 0) + ' segmentos gerados · '
+          + fmtSize(r.hlsHttpBytesSent || 0) + ' entregues.');
+      }
     } else {
       if (hash && hash !== prev.hash) addonMonitorAddEvent('info', 'Nova fonte recebida', 'InfoHash: ' + hash);
       if (Number(r.lastRequestAt || 0) && Number(r.lastRequestAt) !== prev.requestAt) {
