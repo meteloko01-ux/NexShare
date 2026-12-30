@@ -88,8 +88,9 @@ The **Debrid Hub** app in the web desktop turns magnet links into instant stream
    The torrent is added **paused** (like qBittorrent's "add torrent" dialog), so nothing is
    downloaded before you choose what you want.
 2. Wait for the metadata, tick the folders/files you want and press **▶ Aplicar e baixar**.
-   Only the ticked files are downloaded; the biggest selected video gets top priority with a
-   sequential piece range and piece deadlines.
+   Only the ticked files are downloaded; the selected video receives file priority and
+   a bounded progressive piece window. The Nuvio playback path uses a priority gradient
+   instead of assigning the same maximum priority to every piece in the window.
 3. Pick a file and either **Assistir aqui** (in-browser player) or **Link VLC** and open it
    in VLC/MPV/Kodi/Smart TV. Playback starts right away — the HTTP server writes only the
    bytes already on disk and waits for the pieces being read, instead of serving zeros.
@@ -166,15 +167,19 @@ cleaned up after HLS/FFmpeg has exited. Existing user downloads and the manual
 `/addon/<key>/files` picker flow are not auto-deleted. For temporary addon playback, libtorrent now downloads only a 64 MiB piece window ahead
 of the contiguous frontier; FFmpeg is also held when generated HLS data is 64 MiB ahead
 of what the TV has consumed. This prevents the phone downloading/segmenting the full movie
-far ahead of playback. The HLS path feeds FFmpeg only bytes verified contiguous from the
+far ahead of playback. The current missing piece at the playback frontier is assigned
+TOP_PRIORITY; the next two pieces receive priority 6, the next three priority 5, and the
+rest of the bounded window stays at normal priority. This avoids a flat tie across the
+entire window while keeping a limited buffer. The HLS path feeds FFmpeg only bytes verified contiguous from the
 start of the selected file; total torrent progress can therefore be higher than the amount
 immediately playable. Normal Download Station torrents are not subject to this addon-only
 window or HLS back-pressure. `/addon/<key>/error` answers JSON (not 404)
 when a player probes it after a failure, the manifest/stream endpoints send CORS headers,
 and the web UI is `noindex`, so search engines do not list the tunnel. The **Testar addon**
-button (`/api/addon/test`) checks whether the phone can reach the configured scraper. See
-[the stream lifecycle notes](docs/nuvio-stream-lifecycle.md) for the Nuvio probe contract,
-cleanup rules and diagnostic meanings.
+button (`/api/addon/test`) checks whether the phone can reach the configured scraper.
+See [the stream lifecycle notes](docs/nuvio-stream-lifecycle.md) for the Nuvio probe contract,
+cleanup rules and diagnostic meanings, and [the troubleshooting matrix](docs/nuvio-troubleshooting.md)
+for the complete failure map and the evidence needed to distinguish each stage.
 
 ## Desktop app (Windows): NexShare Debrid
 
@@ -444,7 +449,7 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 
 ## Fork maintenance notes
 
-This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.56** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.57** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 
@@ -470,3 +475,11 @@ The upstream repository and this fork currently have no root-level `LICENSE` fil
 - Add a local event timeline for source changes, request outcomes, metadata errors, first-piece availability, contiguous progress, FFmpeg state and HLS delivery.
 - Add copyable full diagnostic reports (snapshot + diagnosis + recent events), raw JSON copy, history reset and a pause/resume control for automatic polling.
 - Correct the metadata timeout control to the effective 5,000–7,000 ms range used by the Nuvio Legacy 2.0.8 request path. Manual refresh remains available when polling is paused.
+
+
+### v1.10.57 — Torrent startup priority and selection consistency
+- Replace the flat TOP_PRIORITY assignment across the whole addon window with a frontier gradient: current missing piece 7, next two 6, next three 5, and remaining look-ahead pieces at normal priority.
+- Keep the 64 MiB addon-only window and avoid native piece-deadline/sequential-range calls that were removed after device-specific native crashes.
+- Make addon file selection and native priority application one operation, eliminating the duplicate consecutive prioritizeFiles() update during stream startup.
+- Expose the active priority strategy in native piece diagnostics and distinguish "peers announce the first piece" from proof that they are actually uploading its blocks.
+- Add a stage-by-stage Nuvio failure matrix. These are targeted scheduling/consistency fixes; successful playback still requires runtime validation on Android and the physical LG TV.
