@@ -114,6 +114,14 @@ public class WebApi implements HttpServer.Handler {
     private volatile boolean lastAddonSourceExists;
     private volatile String lastAddonHlsSessionId = "";
 
+    // HLS request telemetry: separates redirect failure from playlist/segment failures.
+    private final AtomicInteger hlsPlaylistRequests = new AtomicInteger();
+    private final AtomicInteger hlsSegmentRequests = new AtomicInteger();
+    private volatile long lastHlsRequestAt;
+    private volatile int lastHlsResponseStatus;
+    private volatile String lastHlsRequest = "";
+    private volatile String lastHlsUserAgent = "";
+
     public WebApi(Context ctx, HttpServer[] serverRef) {
         this.ctx = ctx.getApplicationContext();
         this.serverRef = serverRef;
@@ -802,30 +810,54 @@ public class WebApi implements HttpServer.Handler {
         res.json(200, "{\"ok\":true}");
     }
 
-    /** Serves a live EVENT playlist and only completed MPEG-TS segments. */
+    private void beginHlsRequest(HttpServer.Request req, String name) {
+        boolean playlist = "index.m3u8".equals(name);
+        boolean segment = name != null && name.matches("seg[0-9]{6}\.ts");
+        if (playlist) hlsPlaylistRequests.incrementAndGet();
+        else if (segment) hlsSegmentRequests.incrementAndGet();
+
+        String method = req == null || req.method == null ? "GET" : req.method;
+        lastHlsRequest = method + " " + (playlist ? "playlist" :
+            (segment ? "segment " + name : "invalid resource"));
+        String ua = req == null ? null : req.header("user-agent");
+        lastHlsUserAgent = ua == null ? "" : ua.substring(0, Math.min(ua.length(), 180));
+        lastHlsRequestAt = System.currentTimeMillis();
+        lastHlsResponseStatus = 0;
+    }
+
+    private void completeHlsRequest(int status) {
+        lastHlsResponseStatus = status;
+    }
+
+    /**
+     * Serves the HLS playlist and completed MPEG-TS segments.
+     *
+     * Do not return a zero-segment EVENT playlist: some embedded TV players
+     * treat it as a terminal source and do not retry after the first load.
+     */
     private void hls(HttpServer.Request req, HttpServer.Response res) throws IOException {
+        String name = req.param("file");
+        if (name == null || name.isEmpty()) name = "index.m3u8";
+        beginHlsRequest(req, name);
+
         LiveHls.Session session = LiveHls.get(req.param("session"));
         if (session == null) {
+            completeHlsRequest(410);
             res.error(410, "sessão HLS expirou ou foi encerrada");
             return;
         }
         session.touch();
         if (session.ref != null) session.ref.touch();
-        String name = req.param("file");
-        if (name == null || name.isEmpty()) name = "index.m3u8";
 
         if ("index.m3u8".equals(name)) {
             String playlist = LiveHls.playlistText(session);
-            // Several TV clients reject an empty EVENT playlist. Wait for a completed first
-            // segment while the torrent feeder and FFmpeg continue independently.
-            // Nuvio Legacy 2.0.8 has a 25 s manual first-frame watchdog that starts
-            // when the source is chosen. Metadata can use up to 7 s before this HLS
-            // request arrives, so do not block another 20 s here before returning a
-            // reloadable EVENT playlist to AVPlay.
-            long startupDeadline = System.currentTimeMillis() + 8_000L;
+            // Nuvio Legacy 2.0.8 has a 25 s first-frame watchdog. Torrent metadata
+            // discovery is capped at 7 s before this request, so keep the first
+            // playlist wait below that overall deadline.
+            long startupDeadline = System.currentTimeMillis() + 15_000L;
             while (playlist == null && session.processAlive()
                     && System.currentTimeMillis() < startupDeadline) {
-                try { Thread.sleep(200L); }
+                try { Thread.sleep(150L); }
                 catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -835,20 +867,26 @@ public class WebApi implements HttpServer.Handler {
             if (playlist == null) {
                 if (!session.processAlive()) {
                     String detail = session.errorTail();
+                    completeHlsRequest(502);
                     res.error(502, "FFmpeg encerrou antes do primeiro segmento"
                         + (detail.isEmpty() ? "" : ": " + detail));
                     return;
                 }
-                // Retain a valid, reloadable EVENT playlist if the swarm needs longer.
-                // The HLS process/session is never destroyed because this request timed out.
-                playlist = LiveHls.waitingPlaylist();
+                // A temporary HTTP error is retryable. A zero-segment playlist is
+                // not a safe substitute because embedded players may stop polling it.
+                res.header("Retry-After", "1");
+                res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+                completeHlsRequest(503);
+                res.error(503, "primeiro segmento HLS ainda não está pronto");
+                return;
             }
+
             boolean addonPlayback = "1".equals(req.param("addon"));
             String token = getOrCreateStreamToken();
             StringBuilder body = new StringBuilder(playlist.length() + 256);
             for (String line : playlist.split("\n", -1)) {
                 String trimmed = line.trim();
-                if (trimmed.matches("seg[0-9]{6}\\.ts")) {
+                if (trimmed.matches("seg[0-9]{6}\.ts")) {
                     body.append("/api/hls?session=").append(encodeQuery(session.id))
                         .append("&file=").append(encodeQuery(trimmed))
                         .append("&token=").append(encodeQuery(token));
@@ -858,13 +896,21 @@ public class WebApi implements HttpServer.Handler {
                 }
                 body.append('\n');
             }
+            String playlistBody = body.toString();
             res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
             res.header("Access-Control-Allow-Origin", "*");
-            res.text(200, "application/vnd.apple.mpegurl", body.toString());
+            completeHlsRequest(200);
+            if ("HEAD".equalsIgnoreCase(req.method)) {
+                long length = playlistBody.getBytes(StandardCharsets.UTF_8).length;
+                res.begin(200, "application/vnd.apple.mpegurl", length);
+            } else {
+                res.text(200, "application/vnd.apple.mpegurl", playlistBody);
+            }
             return;
         }
 
-        if (!name.matches("seg[0-9]{6}\\.ts")) {
+        if (!name.matches("seg[0-9]{6}\.ts")) {
+            completeHlsRequest(400);
             res.error(400, "arquivo inválido");
             return;
         }
@@ -882,16 +928,23 @@ public class WebApi implements HttpServer.Handler {
             if (session.processAlive()) {
                 res.header("Retry-After", "1");
                 res.header("Cache-Control", "no-store");
+                completeHlsRequest(503);
                 res.error(503, "segmento ainda está sendo gerado");
             } else {
+                completeHlsRequest(410);
                 res.error(410, "segmento não existe mais; sessão encerrada");
             }
             return;
         }
         long len = segment.length();
         if (len <= 0) {
-            res.header("Retry-After", "1");
-            res.error(session.processAlive() ? 503 : 410, "segmento vazio ou ainda não finalizado");
+            int status = session.processAlive() ? 503 : 410;
+            if (status == 503) {
+                res.header("Retry-After", "1");
+                res.header("Cache-Control", "no-store");
+            }
+            completeHlsRequest(status);
+            res.error(status, "segmento vazio ou ainda não finalizado");
             return;
         }
         long start = 0, end = len - 1;
@@ -909,6 +962,7 @@ public class WebApi implements HttpServer.Handler {
             } catch (NumberFormatException | ArrayIndexOutOfBoundsException ignored) { }
             if (start >= len || start > end) {
                 res.header("Content-Range", "bytes */" + len);
+                completeHlsRequest(416);
                 res.error(416, "range inválido");
                 return;
             }
@@ -918,12 +972,14 @@ public class WebApi implements HttpServer.Handler {
         res.header("Accept-Ranges", "bytes");
         res.header("Access-Control-Allow-Origin", "*");
         if (partial) res.header("Content-Range", "bytes " + start + "-" + end + "/" + len);
-        if ("HEAD".equals(req.method)) {
-            res.begin(partial ? 206 : 200, "video/mp2t", count);
+        int responseStatus = partial ? 206 : 200;
+        completeHlsRequest(responseStatus);
+        if ("HEAD".equalsIgnoreCase(req.method)) {
+            res.begin(responseStatus, "video/mp2t", count);
             return;
         }
         OutputStream output = trackAddonOutput(req,
-            res.begin(partial ? 206 : 200, "video/mp2t", count));
+            res.begin(responseStatus, "video/mp2t", count));
         try (RandomAccessFile raf = new RandomAccessFile(segment, "r")) {
             raf.seek(start);
             byte[] buffer = new byte[64 * 1024];
@@ -3756,6 +3812,12 @@ public class WebApi implements HttpServer.Handler {
             ? hls.httpBytesSent() : addonBytesSentThisRequest.get());
         put(out, "lastRequestAt", lastAddonRequestAt);
         put(out, "lastRequestEndedAt", lastAddonRequestEndedAt);
+        put(out, "hlsPlaylistRequests", hlsPlaylistRequests.get());
+        put(out, "hlsSegmentRequests", hlsSegmentRequests.get());
+        put(out, "lastHlsRequestAt", lastHlsRequestAt);
+        put(out, "lastHlsRequest", lastHlsRequest);
+        put(out, "lastHlsResponseStatus", lastHlsResponseStatus);
+        put(out, "lastHlsUserAgent", lastHlsUserAgent);
         put(out, "lastHash", lastAddonHash);
         put(out, "lastFile", lastAddonFile);
         put(out, "lastStatus", lastAddonStatus);
@@ -4002,6 +4064,12 @@ public class WebApi implements HttpServer.Handler {
         lastAddonSourceExists = false;
         lastAddonHlsSessionId = "";
         addonBytesSentThisRequest.set(0);
+        hlsPlaylistRequests.set(0);
+        hlsSegmentRequests.set(0);
+        lastHlsRequestAt = 0L;
+        lastHlsResponseStatus = 0;
+        lastHlsRequest = "";
+        lastHlsUserAgent = "";
         lastAddonStatus = "Pedido de reproducao recebido do Nuvio";
         activeAddonStreams.incrementAndGet();
         try {

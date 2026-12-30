@@ -41,10 +41,11 @@ media file and start HLS/FFmpeg before Nuvio had chosen the source.
 - FFmpeg has a second 64 MiB output-ahead limit measured as completed/in-flight
   HLS segment bytes generated minus HLS media bytes delivered to the TV. When
   the TV falls behind, FFmpeg pauses its input feeder until segments are consumed.
-- The first HLS playlist request waits at most 8 seconds for a segment before
-  returning a reloadable EVENT playlist. The metadata wait in the addon route
-  remains capped at 7 seconds; this keeps the two sequential server-side waits
-  below Nuvio's manual first-frame deadline in the normal path.
+- The first HLS playlist request waits up to 15 seconds for a real segment. If
+  FFmpeg remains active but has not published a segment, the server returns
+  HTTP 503 with Retry-After instead of a zero-segment EVENT playlist. The
+  metadata wait in the addon route remains capped at 7 seconds, leaving a small
+  margin under Nuvio Legacy 2.0.8's 25-second first-frame watchdog.
 - The previous `EXT-X-ALLOW-CACHE` output tag was removed because LG documents
   it as unsupported by the webOS native player:
   https://webostv.developer.lge.com/develop/specifications/streaming-protocol-drm
@@ -93,3 +94,11 @@ that its native player decodes and renders the first frame.
 - Android cloud backup is disabled so the private TLS identity is not copied to another installation through app backup.
 - Existing Windows/WebDAV clients that trusted the old bundled certificate should remove that old NexShare trust entry and import the new certificate from `/api/cert`. Cloudflare's public HTTPS endpoint is unaffected.
 - The previously bundled key must be considered compromised. Removing its asset from the current tree does not erase old Git history; the new code no longer uses or trusts that key.
+
+
+## v1.10.53 — HLS startup reliability and request diagnostics
+
+- The embedded HTTP server now emits the standard reason phrase for HTTP 302 (Found), used by the addon HLS redirect, as well as the other common redirect codes.
+- The initial HLS playlist request waits up to 15 seconds for a real first segment. If FFmpeg is still active but no segment is ready, the server returns HTTP 503 with Retry-After rather than a zero-segment EVENT playlist.
+- The addon activity panel now exposes HLS playlist-request and segment-request counts, the latest resource/method, response status and User-Agent. This makes it possible to tell whether the LG followed the redirect, loaded the playlist, and requested media segments.
+- These changes improve startup handling and observability. Playback still needs validation on the physical LG webOS 7.6 device; CI compilation does not establish AVPlay runtime compatibility.

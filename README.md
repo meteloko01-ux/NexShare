@@ -444,7 +444,7 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 
 ## Fork maintenance notes
 
-This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.52** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.53** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 

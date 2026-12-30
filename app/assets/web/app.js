@@ -4164,6 +4164,12 @@ function DebridHub(body, win) {
         lines.push('Segmentos HLS gerados: ' + (r.hlsSegments || 0));
         lines.push('Bytes de segmentos entregues a TV: ' + fmtSize(r.hlsHttpBytesSent || 0));
       }
+      lines.push('Pedidos HLS: playlists ' + (r.hlsPlaylistRequests || 0) + ' · segmentos ' + (r.hlsSegmentRequests || 0));
+      if (r.lastHlsRequest) {
+        lines.push('Ultima requisicao HLS: ' + r.lastHlsRequest
+          + (r.lastHlsResponseStatus ? ' · HTTP ' + r.lastHlsResponseStatus : ' · aguardando resposta'));
+      }
+      if (r.lastHlsUserAgent) lines.push('Cliente HLS: ' + r.lastHlsUserAgent);
       lines.push('Ultimo pedido: ' + (r.lastRequestAt ? new Date(r.lastRequestAt).toLocaleString() : 'nenhum'));
       lines.push('Estado do ultimo pedido: ' + (r.lastStatus || 'sem informacao'));
       if (r.lastFile) lines.push('Arquivo enviado: ' + r.lastFile);

@@ -383,6 +383,11 @@ public class HttpServer {
     static String statusText(int code) {
         switch (code) {
             case 200: return "OK";
+            case 301: return "Moved Permanently";
+            case 302: return "Found";
+            case 303: return "See Other";
+            case 307: return "Temporary Redirect";
+            case 308: return "Permanent Redirect";
             case 201: return "Created";
             case 204: return "No Content";
             case 206: return "Partial Content";
