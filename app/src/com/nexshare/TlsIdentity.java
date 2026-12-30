@@ -221,10 +221,6 @@ public final class TlsIdentity {
         return sequence(oid(id), octet(value));
     }
 
-    private static byte[] nameValue(String value) {
-        return sequence(oid("2.5.4.3"), utf8(value));
-    }
-
     private static byte[] sequence(byte[]... values) {
         return der(0x30, concat(values));
     }
