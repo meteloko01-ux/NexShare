@@ -232,10 +232,12 @@ public final class LiveHls {
                 // Zero disables the interleave bound and can stall first HLS output on dual-audio MKV.
                 // Keep FFmpeg's bounded default so a sparse secondary stream cannot hold the muxer forever.
                 cmd.add("-flush_packets"); cmd.add("1");
+                // Start the first 2 s HLS fragment on time instead of waiting for the next keyframe.
+                // This avoids the LG player startup timeout on long-GOP HEVC sources while keeping video copy.
                 cmd.add("-hls_time"); cmd.add("2");
                 cmd.add("-hls_list_size"); cmd.add("0");
                 cmd.add("-hls_playlist_type"); cmd.add("event");
-                cmd.add("-hls_flags"); cmd.add("temp_file");
+                cmd.add("-hls_flags"); cmd.add("temp_file+split_by_time");
                 // Do not emit EXT-X-ALLOW-CACHE: webOS TV's native player does not support it.
                 cmd.add("-hls_segment_filename");
                 cmd.add(new File(dir, "seg%06d.ts").getAbsolutePath());
