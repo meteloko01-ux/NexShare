@@ -480,6 +480,8 @@ function openApp(id, arg) {
 const DESKTOP = [
   { app: 'filestation' },
   { app: 'torrents' },
+  { app: 'playback' },
+  { app: 'storage' },
   { app: 'torrentplayer' },
   { app: 'download' },
   { app: 'debrid' },
@@ -4007,7 +4009,10 @@ function DebridHub(body, win) {
       el('button', { class: 'btn', onclick: clearAddonCache }, icon('trash'), ' Limpar cache')
     ),
     el('div', { id: 'addonHealthOut', class: 'mono', style: { fontSize: '12px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px', minHeight: '60px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-2)' } }, 'Clique em "Verificar saúde" para testar a conexão com o scraper.'),
-    buildAddonMonitor()
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '14px' } },
+      el('button', { class: 'btn primary', onclick: () => openApp('playback') }, 'Abrir central de reprodução'),
+      el('button', { class: 'btn', onclick: () => openApp('storage') }, 'Gerenciar arquivos temporários')
+    )
   );
 
   // Load current addon settings
@@ -5269,12 +5274,480 @@ $('#loginForm').addEventListener('submit', async e => {
   }
 });
 
+
+function PlaybackCenter(body, win) {
+  const style = document.createElement('style');
+  style.textContent = [
+    '.nxplay{height:calc(100vh - 150px);min-height:540px;display:flex;flex-direction:column;overflow:hidden;border:1px solid #24384c;border-radius:18px;background:linear-gradient(145deg,#0b1420,#102236 58%,#0b1724);color:#e7f0f8;box-shadow:0 16px 42px rgba(2,8,23,.18)}',
+    '.nxplay *{box-sizing:border-box}',
+    '.nxplay-head{padding:18px 20px;border-bottom:1px solid #263c50;display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;background:rgba(13,29,44,.9)}',
+    '.nxplay-kicker{font-size:10px;letter-spacing:1.6px;color:#7fa9ca;font-weight:800}',
+    '.nxplay-title{font-size:22px;font-weight:850;margin-top:5px;color:#f4f8fc}',
+    '.nxplay-sub{font-size:12px;color:#9fb3c5;margin-top:5px;line-height:1.5}',
+    '.nxplay-actions{display:flex;gap:7px;flex-wrap:wrap}',
+    '.nxplay-btn{border:1px solid #35536d;background:#1b3044;color:#e2edf6;padding:9px 12px;border-radius:10px;font-size:11px;font-weight:800;cursor:pointer}',
+    '.nxplay-btn.primary{background:#16776d;border-color:#238f82;color:#fff}',
+    '.nxplay-btn:disabled{opacity:.45;cursor:default}',
+    '.nxplay-tabs{display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid #263c50;overflow:auto;background:#0d1b29;flex:none}',
+    '.nxplay-tab{border:1px solid transparent;background:transparent;color:#9fb2c5;border-radius:9px;padding:9px 12px;font-size:11px;font-weight:800;white-space:nowrap;cursor:pointer}',
+    '.nxplay-tab.active{border-color:#315a72;background:#18334a;color:#f3f8fc}',
+    '.nxplay-body{padding:16px;overflow:auto;flex:1;min-height:0;overscroll-behavior:contain}',
+    '.nxplay-status{padding:15px 16px;border:1px solid #38536a;border-radius:14px;background:#142b3e;margin-bottom:13px}',
+    '.nxplay-status.warn{border-color:#87642a;background:#322915}.nxplay-status.bad{border-color:#82364b;background:#351923}.nxplay-status.ok{border-color:#266a55;background:#103229}.nxplay-status.info{border-color:#315a72;background:#142c41}',
+    '.nxplay-status-title{font-size:17px;font-weight:850;color:#f7fbff}.nxplay-status-reason{font-size:12px;color:#bfd0de;line-height:1.55;margin-top:7px}.nxplay-status-next{font-size:11px;color:#91b6ce;margin-top:8px;line-height:1.5}',
+    '.nxplay-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:13px}',
+    '.nxplay-card{min-width:0;border:1px solid #29445b;border-radius:13px;padding:12px;background:#122537}',
+    '.nxplay-label{font-size:10px;letter-spacing:.5px;color:#8ea9be;font-weight:800;text-transform:uppercase}',
+    '.nxplay-value{font-size:19px;font-weight:850;color:#f3f8fc;margin-top:7px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}',
+    '.nxplay-hint{font-size:10px;color:#7895ac;margin-top:4px;line-height:1.4}',
+    '.nxplay-panel{border:1px solid #294258;border-radius:13px;background:#102235;margin-bottom:12px;overflow:hidden}',
+    '.nxplay-panel-head{padding:11px 13px;border-bottom:1px solid #294258;color:#d9e8f3;font-size:11px;font-weight:850;letter-spacing:.6px;text-transform:uppercase}',
+    '.nxplay-panel-body{padding:12px 13px}',
+    '.nxplay-kv{display:grid;grid-template-columns:minmax(105px, .8fr) minmax(0,1.5fr);gap:10px;padding:8px 0;border-bottom:1px solid rgba(48,72,94,.6);font-size:11px}',
+    '.nxplay-kv:last-child{border-bottom:0}.nxplay-k{color:#8ca7bb}.nxplay-v{color:#e4edf5;overflow-wrap:anywhere;white-space:pre-wrap}.nxplay-mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px}',
+    '.nxplay-piece{display:grid;grid-template-columns:48px 1fr 1fr;gap:8px;padding:8px 6px;border-bottom:1px solid #263d50;font-size:10px;color:#cbd9e5}.nxplay-piece.head{color:#7f9bb2;font-weight:850}',
+    '.nxplay-event{padding:11px 0;border-bottom:1px solid #263d50}.nxplay-event:last-child{border-bottom:0}.nxplay-event-title{font-size:11px;font-weight:800;color:#e8f1f8}.nxplay-event-detail{font-size:10px;color:#8ea8bb;margin-top:4px;line-height:1.5;overflow-wrap:anywhere}.nxplay-event-time{font-size:9px;color:#6e8ba3;margin-top:3px}',
+    '.nxplay-raw{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;background:#07111b;border:1px solid #2a4156;color:#b8d2e5;padding:12px;border-radius:10px;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}',
+    '.nxplay-foot{font-size:10px;color:#819bb0;margin-top:12px;line-height:1.5}',
+    '@media(max-width:700px){.nxplay{height:calc(100vh - 122px);min-height:500px}.nxplay-head{padding:14px}.nxplay-title{font-size:19px}.nxplay-body{padding:11px}.nxplay-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.nxplay-value{font-size:16px}.nxplay-kv{grid-template-columns:1fr;gap:3px}.nxplay-piece{grid-template-columns:38px 1fr 1fr;font-size:9px}}'
+  ].join('\n');
+  const root = el('div', { class: 'nxplay' });
+  let snapshot = null;
+  let task = null;
+  let activeTab = 'Resumo';
+  let automatic = true;
+  let events = [];
+  let previous = null;
+  let timer = null;
+  let loading = false;
+
+  function addEvent(title, detail, level) {
+    events.push({ at: Date.now(), title: title, detail: detail || '', level: level || 'info' });
+    if (events.length > 100) events = events.slice(-100);
+  }
+  function findTask(r) {
+    const hash = String(r.lastHash || '').toLowerCase();
+    const rows = r.tasks || [];
+    return rows.find(x => String(x.hash || '').toLowerCase() === hash)
+      || rows.find(x => x.fromAddon && x.ephemeral)
+      || null;
+  }
+  function diagnose(r, t) {
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : null;
+    const ff = String(r.ffmpegState || '');
+    const hlsAt = Number(r.lastHlsRequestAt || 0);
+    const hlsIdle = hlsAt ? Date.now() - hlsAt : -1;
+    const sent = Number(r.hlsHttpBytesSent || r.bytesSentTotal || 0);
+    const status = Number(r.lastHlsResponseStatus || 0);
+    if (!r.lastHash) return {
+      level: 'info', title: 'Aguardando uma reprodução',
+      reason: 'Ainda não há uma fonte ativa registrada pelo addon.',
+      next: 'Abra uma fonte no Nuvio. O painel vai separar torrent, FFmpeg, playlist e pedidos reais da TV.'
+    };
+    if (pd && pd.firstPieceHave === false) {
+      const finished = Number(pd.firstPieceBlocksFinished || 0);
+      const requested = Number(pd.firstPieceBlocksRequested || 0);
+      const total = Number(pd.firstPieceBlocksInPiece || 0);
+      return {
+        level: 'warn',
+        title: finished > 0 ? 'Primeira peça ainda está incompleta' : 'Primeira peça ainda não foi recebida',
+        reason: 'Peça #' + pd.firstPiece + ': ' + finished + ' blocos concluídos, ' + requested
+          + ' solicitados' + (total ? ', de ' + total : '') + '. Sem a verificação final da peça, o leitor não pode avançar com segurança.',
+        next: 'A prioridade máxima já foi aplicada. Se os blocos solicitados não avançarem, o gargalo está no envio dos peers, não no FFmpeg.'
+      };
+    }
+    if (status >= 400) return {
+      level: 'bad', title: 'A última resposta HLS falhou',
+      reason: 'O último recurso respondeu HTTP ' + status + ' (' + (r.lastHlsRequest || 'recurso HLS') + ').',
+      next: 'Veja a aba HLS e o histórico para distinguir playlist, token, sessão ou segmento.'
+    };
+    if (sent > 0 && hlsIdle >= 15000 && r.hlsProcessAlive
+        && /aguardando a TV consumir HLS/i.test(ff)) return {
+      level: 'bad', title: 'A TV parou de consumir os segmentos HLS',
+      reason: 'O FFmpeg atingiu o limite do buffer e não recebe pedidos HLS novos há ' + Math.round(hlsIdle / 1000)
+        + ' s. Os bytes enviados anteriormente não comprovam que a TV continua reproduzindo.',
+      next: 'A playlist ao vivo deve avançar com novas requisições. Confira o User-Agent e o último número de segmento pedido.'
+    };
+    if (r.hlsProcessAlive && hlsIdle >= 15000 && sent > 0) return {
+      level: 'warn', title: 'Não há pedidos recentes da TV',
+      reason: 'O último pedido HLS foi há ' + Math.round(hlsIdle / 1000)
+        + ' s. A entrega anterior ocorreu, mas não há confirmação de consumo atual.',
+      next: 'Verifique se a TV continua solicitando a playlist e os segmentos, não apenas se o servidor já enviou bytes.'
+    };
+    if (r.hlsProcessAlive && /aguardando peças contíguas/i.test(ff)) return {
+      level: 'warn', title: 'FFmpeg está esperando dados contínuos',
+      reason: ff + '.',
+      next: 'Confira a primeira peça e os blocos pendentes na aba Torrent.'
+    };
+    if (r.hlsProcessAlive && hlsAt && hlsIdle < 10000 && sent > 0) return {
+      level: 'info', title: 'Pedidos HLS recentes recebidos',
+      reason: 'A TV solicitou segmentos recentemente e o servidor respondeu. Isso confirma tráfego HLS, mas não comprova a decodificação de áudio/vídeo.',
+      next: 'Observe se os pedidos continuam avançando para segmentos de números maiores.'
+    };
+    return {
+      level: 'warn', title: 'Há atividade, mas a reprodução ainda não foi comprovada',
+      reason: 'O servidor registrou dados ou processos ativos, porém não há evidência suficiente de que a LG esteja exibindo o vídeo e reproduzindo o áudio.',
+      next: 'Compare o estado do torrent, FFmpeg, pedidos HLS e horários no restante do painel.'
+    };
+  }
+  function record(r, t) {
+    const hash = String(r.lastHash || '');
+    const hlsAt = Number(r.lastHlsRequestAt || 0);
+    const ff = String(r.ffmpegState || '');
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : {};
+    if (!previous) {
+      addEvent('Monitor conectado', 'Primeiro snapshot consultado.', 'info');
+      if (hash) addEvent('Fonte ativa', 'InfoHash: ' + hash, 'info');
+    } else {
+      if (hash && hash !== previous.hash) addEvent('Nova fonte recebida', 'InfoHash: ' + hash, 'info');
+      if (hlsAt && hlsAt !== previous.hlsAt) addEvent('Novo pedido HLS', String(r.lastHlsRequest || 'Recurso HLS') + ' · HTTP ' + (r.lastHlsResponseStatus || '?'), Number(r.lastHlsResponseStatus || 0) >= 400 ? 'warning' : 'success');
+      if (ff && ff !== previous.ff) addEvent('Estado do FFmpeg alterado', ff, /erro|falha/i.test(ff) ? 'error' : 'info');
+      const blocks = Number(pd.firstPieceBlocksFinished || 0);
+      if (blocks !== previous.blocks) addEvent('Progresso dos blocos da primeira peça', blocks + ' concluídos · ' + Number(pd.firstPieceBlocksRequested || 0) + ' solicitados', blocks > previous.blocks ? 'success' : 'warning');
+      if (pd.firstPieceHave && !previous.firstHave) addEvent('Primeira peça verificada', 'O início do arquivo está liberado para leitura.', 'success');
+    }
+    previous = {
+      hash: hash, hlsAt: hlsAt, ff: ff,
+      blocks: Number(pd.firstPieceBlocksFinished || 0),
+      firstHave: !!pd.firstPieceHave
+    };
+  }
+  function metric(label, value, hint) {
+    return el('div', { class: 'nxplay-card' },
+      el('div', { class: 'nxplay-label', text: label }),
+      el('div', { class: 'nxplay-value', text: value }),
+      el('div', { class: 'nxplay-hint', text: hint || '' })
+    );
+  }
+  function panel(title, children) {
+    return el('section', { class: 'nxplay-panel' },
+      el('div', { class: 'nxplay-panel-head', text: title }),
+      el('div', { class: 'nxplay-panel-body' }, ...children)
+    );
+  }
+  function kv(label, value, mono) {
+    return el('div', { class: 'nxplay-kv' },
+      el('div', { class: 'nxplay-k', text: label }),
+      el('div', { class: 'nxplay-v' + (mono ? ' nxplay-mono' : ''), text: value == null || value === '' ? '—' : String(value) })
+    );
+  }
+  function overviewContent(r, t, d) {
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : {};
+    const file = r.lastFile || (t && t.name) || 'Nenhum arquivo identificado';
+    return [
+      el('div', { class: 'nxplay-status ' + d.level },
+        el('div', { class: 'nxplay-status-title', text: d.title }),
+        el('div', { class: 'nxplay-status-reason', text: d.reason }),
+        el('div', { class: 'nxplay-status-next', text: d.next })
+      ),
+      el('div', { class: 'nxplay-panel' },
+        el('div', { class: 'nxplay-panel-head', text: 'FONTE ATUAL' }),
+        el('div', { class: 'nxplay-panel-body' },
+          kv('Arquivo', file),
+          kv('InfoHash', r.lastHash || '—', true),
+          kv('Estado do torrent', r.taskStatus || (t && t.status) || '—'),
+          kv('Sessão HLS', r.hlsSession || '—', true)
+        )
+      ),
+      el('div', { class: 'nxplay-grid' },
+        metric('Torrent', fmtSize(r.fileBytes || 0), 'Dados recebidos no arquivo'),
+        metric('Contínuo', fmtSize(r.contiguousBytes || 0), 'Bytes válidos desde o início'),
+        metric('Primeira peça', pd.firstPieceHave ? 'Completa' : 'Pendente', 'Peça #' + (pd.firstPiece == null ? '—' : pd.firstPiece)),
+        metric('Blocos da peça', Number(pd.firstPieceBlocksFinished || 0) + ' / ' + Number(pd.firstPieceBlocksInPiece || 0), Number(pd.firstPieceBlocksRequested || 0) + ' solicitados'),
+        metric('FFmpeg', fmtSize(r.ffmpegInputBytes || 0), 'Dados lidos pelo conversor'),
+        metric('HLS → TV', fmtSize(r.hlsHttpBytesSent || r.bytesSentTotal || 0), 'Bytes enviados por HTTP')
+      )
+    ];
+  }
+  function torrentContent(r, t) {
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : {};
+    const rows = [
+      kv('InfoHash', r.lastHash, true),
+      kv('Arquivo selecionado', r.lastFile),
+      kv('Status do torrent', r.taskStatus || (t && t.status)),
+      kv('Download / velocidade', fmtSize(r.fileBytes || 0) + ' · ' + fmtRate(t && t.speed)),
+      kv('Peers / seeds', (t && t.peers || 0) + ' / ' + (t && t.seeds || 0)),
+      kv('Bytes contínuos', fmtSize(r.contiguousBytes || 0)),
+      kv('Estratégia de prioridade', pd.priorityStrategy),
+      kv('Primeira peça', '#' + (pd.firstPiece == null ? '—' : pd.firstPiece) + ' · ' + (pd.firstPieceHave ? 'completa' : 'incompleta')),
+      kv('Prioridade nativa', pd.firstPiecePriority),
+      kv('Disponibilidade', pd.firstPieceAvailabilityPeers),
+      kv('Blocos concluídos', pd.firstPieceBlocksFinished),
+      kv('Blocos gravando', pd.firstPieceBlocksWriting),
+      kv('Blocos solicitados', pd.firstPieceBlocksRequested),
+      kv('Fila de download', pd.downloadQueueEntries)
+    ];
+    const sample = Array.isArray(pd.sample) ? pd.sample : [];
+    const pieceRows = [el('div', { class: 'nxplay-piece head' },
+      el('span', { text: 'Peça' }), el('span', { text: 'Recebida / prioridade' }), el('span', { text: 'Blocos pendentes' }))];
+    sample.forEach(x => {
+      pieceRows.push(el('div', { class: 'nxplay-piece' },
+        el('span', { text: '#' + x.index }),
+        el('span', { text: (x.have ? 'Completa' : 'Faltando') + ' · ' + (x.priority || '—') }),
+        el('span', { text: x.blocksFinished + ' feitos · ' + x.blocksRequested + ' pedidos' })
+      ));
+    });
+    return [
+      panel('Estado nativo do torrent', rows),
+      panel('Amostra das peças iniciais', pieceRows),
+      el('div', { class: 'nxplay-foot', text: 'Peers anunciando uma peça não garantem que estejam enviando seus blocos. A peça só libera a leitura após a verificação final.' })
+    ];
+  }
+  function hlsContent(r) {
+    return [
+      el('div', { class: 'nxplay-grid' },
+        metric('Entrada FFmpeg', fmtSize(r.ffmpegInputBytes || 0), 'Bytes lidos'),
+        metric('Saída FFmpeg', fmtSize(r.ffmpegOutputBytes || 0), Number(r.hlsSegments || 0) + ' segmentos gerados'),
+        metric('Buffer à frente', fmtSize(r.ffmpegAheadBytes || 0), 'Limite ' + fmtSize(r.ffmpegAheadLimitBytes || 0)),
+        metric('Entregue por HLS', fmtSize(r.hlsHttpBytesSent || r.bytesSentTotal || 0), 'Tráfego HTTP acumulado'),
+        metric('Pedidos de segmentos', r.hlsSegmentRequests || 0, 'Contador da sessão atual'),
+        metric('Última resposta HTTP', r.lastHlsResponseStatus || '—', r.lastHlsRequest || 'Sem recurso registrado')
+      ),
+      panel('Diagnóstico do FFmpeg', [
+        kv('Processo ativo', r.hlsProcessAlive ? 'Sim' : 'Não'),
+        kv('Estado', r.ffmpegState),
+        kv('Código de saída', r.ffmpegExitCode),
+        kv('Erro / stderr', r.ffmpegError),
+        kv('Bytes nesta tentativa', fmtSize(r.bytesSentThisRequest || 0))
+      ]),
+      panel('Cliente e playlist', [
+        kv('User-Agent', r.lastHlsUserAgent, true),
+        kv('Caminho solicitado', r.lastHlsRequestPath, true),
+        kv('Playlist anunciada', (r.lastHlsPlaylistSegmentCount || 0) + ' segmentos · ' + fmtSize(r.lastHlsPlaylistBytes || 0)),
+        kv('Primeiro segmento', r.lastHlsPlaylistFirstSegmentUrl, true),
+        kv('Última requisição', r.lastHlsRequest),
+        kv('Horário', r.lastHlsRequestAt ? new Date(r.lastHlsRequestAt).toLocaleString() : '—')
+      ])
+    ];
+  }
+  function eventContent() {
+    if (!events.length) return [el('div', { class: 'nxplay-panel-body', text: 'Ainda não há eventos registrados.' })];
+    return [panel('Linha do tempo local', events.slice().reverse().map(e =>
+      el('div', { class: 'nxplay-event' },
+        el('div', { class: 'nxplay-event-title', text: e.title }),
+        el('div', { class: 'nxplay-event-detail', text: e.detail }),
+        el('div', { class: 'nxplay-event-time', text: new Date(e.at).toLocaleTimeString() })
+      )
+    ))];
+  }
+  function rawContent(r) {
+    const clean = JSON.parse(JSON.stringify(r || {}));
+    (clean.tasks || []).forEach(x => {
+      if (x.url) x.url = String(x.url).startsWith('magnet:')
+        ? '[magnet omitido; InfoHash preservado]' : '[URL omitida]';
+    });
+    return [el('pre', { class: 'nxplay-raw', text: JSON.stringify(clean, null, 2) })];
+  }
+  function render() {
+    const r = snapshot || {};
+    const t = task;
+    const d = diagnose(r, t);
+    const tabs = ['Resumo', 'Torrent', 'HLS / TV', 'Eventos', 'JSON'];
+    const nav = el('div', { class: 'nxplay-tabs' }, ...tabs.map(name =>
+      el('button', { class: 'nxplay-tab' + (activeTab === name ? ' active' : ''), onclick: () => { activeTab = name; render(); } }, name)
+    ));
+    const content = activeTab === 'Resumo' ? overviewContent(r, t, d)
+      : activeTab === 'Torrent' ? torrentContent(r, t)
+      : activeTab === 'HLS / TV' ? hlsContent(r)
+      : activeTab === 'Eventos' ? eventContent()
+      : rawContent(r);
+    root.replaceChildren(
+      el('div', { class: 'nxplay-head' },
+        el('div', null,
+          el('div', { class: 'nxplay-kicker', text: 'NEXSHARE / CENTRAL DE REPRODUÇÃO' }),
+          el('div', { class: 'nxplay-title', text: 'Diagnóstico da reprodução' }),
+          el('div', { class: 'nxplay-sub', text: 'Torrent, primeira peça, FFmpeg, playlist HLS e pedidos reais da TV em telas separadas.' })
+        ),
+        el('div', { class: 'nxplay-actions' },
+          el('button', { class: 'nxplay-btn', onclick: () => { automatic = !automatic; render(); } }, automatic ? 'Auto: ligado' : 'Auto: pausado'),
+          el('button', { class: 'nxplay-btn', onclick: refresh }, 'Atualizar'),
+          el('button', { class: 'nxplay-btn primary', onclick: copyReport, disabled: !snapshot }, 'Copiar relatório')
+        )
+      ),
+      nav,
+      el('div', { class: 'nxplay-body' }, ...content),
+      el('div', { style: { padding: '8px 16px', borderTop: '1px solid #263c50', color: '#7892a8', fontSize: '10px' },
+        text: 'Atualização: ' + (snapshot && snapshot.reportAt ? snapshot.reportAt : (snapshot ? 'agora' : 'aguardando')) + ' · O painel não confunde HTTP 200 com reprodução confirmada.' })
+    );
+  }
+  async function copyReport() {
+    const data = { application: 'NexShare', version: snapshot && snapshot.version,
+      reportGeneratedAt: new Date().toISOString(), diagnosis: diagnose(snapshot || {}, task),
+      recentEvents: events.slice(-100), snapshot: snapshot || {} };
+    (data.snapshot.tasks || []).forEach(x => {
+      if (x.url) x.url = String(x.url).startsWith('magnet:') ? '[magnet omitido; InfoHash preservado]' : '[URL omitida]';
+    });
+    const value = JSON.stringify(data, null, 2);
+    try {
+      if (!navigator.clipboard || !isSecureContext) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(value);
+      toast('Relatório completo copiado');
+    } catch {
+      dialog({ title: 'Relatório completo', input: value, cancel: false });
+    }
+  }
+  async function refresh() {
+    if (loading) return;
+    loading = true;
+    try {
+      const r = await api('addon/activity');
+      const t = findTask(r);
+      record(r, t);
+      snapshot = r;
+      task = t;
+      render();
+    } catch (e) {
+      if (!snapshot) root.replaceChildren(el('div', { class: 'nxplay-status bad' },
+        el('div', { class: 'nxplay-status-title', text: 'Não foi possível consultar o NexShare' }),
+        el('div', { class: 'nxplay-status-reason', text: String(e.message || e) })
+      ));
+    } finally { loading = false; }
+  }
+  body.append(style, root);
+  refresh();
+  timer = setInterval(() => { if (automatic) refresh(); }, 2000);
+  return { destroy() { clearInterval(timer); style.remove(); }, handle() { refresh(); } };
+}
+
+function TemporaryStorage(body, win) {
+  const style = document.createElement('style');
+  style.textContent = [
+    '.nxstore{height:calc(100vh - 150px);min-height:540px;display:flex;flex-direction:column;overflow:hidden;border:1px solid #d9e2eb;border-radius:18px;background:#f7f9fc;color:#172536;box-shadow:0 14px 36px rgba(15,23,42,.10)}',
+    '.nxstore *{box-sizing:border-box}',
+    '.nxstore-head{padding:18px 20px;background:#fff;border-bottom:1px solid #e3e9f0;display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}',
+    '.nxstore-kicker{font-size:10px;letter-spacing:1.4px;color:#66839e;font-weight:850}.nxstore-title{font-size:22px;font-weight:850;margin-top:5px}.nxstore-sub{font-size:12px;color:#66798d;margin-top:5px;line-height:1.5;max-width:650px}',
+    '.nxstore-actions{display:flex;gap:7px;flex-wrap:wrap}.nxstore-btn{border:1px solid #cbd7e2;border-radius:9px;padding:9px 12px;background:#fff;color:#284158;font-size:11px;font-weight:800;cursor:pointer}.nxstore-btn.primary{background:#176f68;border-color:#176f68;color:#fff}.nxstore-btn.danger{background:#a92e43;border-color:#a92e43;color:#fff}.nxstore-btn:disabled{opacity:.45;cursor:default}',
+    '.nxstore-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:12px 16px;background:#f0f4f8;border-bottom:1px solid #e1e8ef}',
+    '.nxstore-stat{background:#fff;border:1px solid #e0e7ee;border-radius:11px;padding:10px 12px}.nxstore-stat-label{font-size:10px;color:#687e91;font-weight:800;text-transform:uppercase}.nxstore-stat-value{font-size:18px;font-weight:850;margin-top:5px;font-variant-numeric:tabular-nums}.nxstore-stat-hint{font-size:10px;color:#8092a2;margin-top:3px}',
+    '.nxstore-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:11px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.nxstore-tools input,.nxstore-tools select{border:1px solid #ccd8e3;border-radius:9px;background:#fff;padding:9px 10px;font-size:12px;color:#21384d}.nxstore-tools input{flex:1;min-width:160px}',
+    '.nxstore-list{flex:1;min-height:0;overflow:auto;padding:11px 13px 18px}.nxstore-row{display:flex;align-items:center;gap:10px;padding:11px 10px;background:#fff;border:1px solid #e1e8ef;border-radius:11px;margin-bottom:7px;min-width:0}.nxstore-row.disabled{background:#f2f5f8;opacity:.75}.nxstore-check{width:18px;height:18px;flex:none}.nxstore-fileicon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#edf3f8;color:#42637d;font-size:17px;flex:none}.nxstore-main{min-width:0;flex:1}.nxstore-name{font-size:12px;font-weight:800;overflow-wrap:anywhere;color:#1a3044}.nxstore-path{font-size:10px;color:#8191a0;overflow-wrap:anywhere;margin-top:3px}.nxstore-reason{font-size:10px;color:#9b6b2a;margin-top:4px;line-height:1.4}.nxstore-size{font-size:11px;font-weight:800;color:#3b5368;white-space:nowrap}',
+    '.nxstore-empty{padding:42px 20px;text-align:center;color:#718397;font-size:13px}.nxstore-foot{padding:10px 16px;background:#fff;border-top:1px solid #e3e9f0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.nxstore-footnote{font-size:10px;color:#718398;line-height:1.4}',
+    '@media(max-width:700px){.nxstore{height:calc(100vh - 122px);min-height:500px}.nxstore-head{padding:14px}.nxstore-title{font-size:19px}.nxstore-summary{grid-template-columns:repeat(2,minmax(0,1fr));padding:9px}.nxstore-tools{padding:9px}.nxstore-list{padding:8px}.nxstore-size{font-size:10px}}'
+  ].join('\n');
+  const root = el('div', { class: 'nxstore' });
+  let items = [];
+  let selected = new Set();
+  let query = '';
+  let category = 'all';
+  let summary = {};
+  let busy = false;
+  function kind(x) {
+    const c = String(x.category || '').toLowerCase();
+    if (c.includes('hls')) return 'hls';
+    if (c.includes('torrent') || c.includes('sessão')) return 'torrent';
+    return 'metadata';
+  }
+  function filtered() {
+    const q = query.toLowerCase();
+    return items.filter(x => (category === 'all' || kind(x) === category)
+      && (!q || (String(x.name || '') + ' ' + String(x.location || '') + ' ' + String(x.category || '')).toLowerCase().includes(q)));
+  }
+  function render() {
+    const visible = filtered();
+    const availableCount = Number(summary.deletableCount || 0);
+    const blockedCount = Number(summary.protectedCount || 0);
+    const selectedBytes = items.reduce((sum, x) => sum + (selected.has(x.id) ? Number(x.size || 0) : 0), 0);
+    const rows = visible.length ? visible.map(x => {
+      const type = kind(x);
+      const cb = el('input', { class: 'nxstore-check', type: 'checkbox', checked: selected.has(x.id),
+        disabled: !x.deletable, onchange: ev => {
+          if (ev.target.checked) selected.add(x.id); else selected.delete(x.id);
+          render();
+        } });
+      const icon = type === 'hls' ? '▤' : type === 'torrent' ? '◈' : '◇';
+      return el('div', { class: 'nxstore-row' + (x.deletable ? '' : ' disabled') },
+        cb,
+        el('div', { class: 'nxstore-fileicon', text: icon }),
+        el('div', { class: 'nxstore-main' },
+          el('div', { class: 'nxstore-name', text: x.name }),
+          el('div', { class: 'nxstore-path', text: x.category + ' · ' + x.location }),
+          !x.deletable ? el('div', { class: 'nxstore-reason', text: x.reason || 'Arquivo em uso' }) : null
+        ),
+        el('div', { class: 'nxstore-size', text: fmtSize(x.size || 0) })
+      );
+    }) : [el('div', { class: 'nxstore-empty', text: items.length ? 'Nenhum arquivo corresponde a esse filtro.' : 'Nenhum arquivo temporário encontrado. O armazenamento de reprodução está limpo.' })];
+
+    const actions = el('div', { class: 'nxstore-actions' },
+      el('button', { class: 'nxstore-btn', onclick: selectAvailable, disabled: availableCount === 0 }, 'Selecionar disponíveis'),
+      el('button', { class: 'nxstore-btn', onclick: () => { selected.clear(); render(); }, disabled: selected.size === 0 }, 'Limpar seleção'),
+      el('button', { class: 'nxstore-btn', onclick: load }, 'Atualizar')
+    );
+    root.replaceChildren(
+      el('div', { class: 'nxstore-head' },
+        el('div', null,
+          el('div', { class: 'nxstore-kicker', text: 'NEXSHARE / LIMPEZA SELETIVA' }),
+          el('div', { class: 'nxstore-title', text: 'Armazenamento temporário' }),
+          el('div', { class: 'nxstore-sub', text: 'Cada arquivo aparece separadamente. Sessões em uso ficam protegidas. Downloads normais e arquivos pessoais não entram nesta lista.' })
+        ), actions
+      ),
+      el('div', { class: 'nxstore-summary' },
+        el('div', { class: 'nxstore-stat' }, el('div', { class: 'nxstore-stat-label', text: 'Arquivos encontrados' }), el('div', { class: 'nxstore-stat-value', text: String(summary.count || 0) }), el('div', { class: 'nxstore-stat-hint', text: fmtSize(summary.totalBytes || 0) + ' no total' })),
+        el('div', { class: 'nxstore-stat' }, el('div', { class: 'nxstore-stat-label', text: 'Disponíveis para excluir' }), el('div', { class: 'nxstore-stat-value', text: String(availableCount) }), el('div', { class: 'nxstore-stat-hint', text: fmtSize(summary.deletableBytes || 0) + ' liberáveis' })),
+        el('div', { class: 'nxstore-stat' }, el('div', { class: 'nxstore-stat-label', text: 'Protegidos / em uso' }), el('div', { class: 'nxstore-stat-value', text: String(blockedCount) }), el('div', { class: 'nxstore-stat-hint', text: 'Não podem ser apagados agora' }))
+      ),
+      el('div', { class: 'nxstore-tools' },
+        el('input', { placeholder: 'Buscar pelo nome ou caminho…', value: query, oninput: ev => { query = ev.target.value; render(); } }),
+        el('select', { value: category, onchange: ev => { category = ev.target.value; render(); } },
+          el('option', { value: 'all', text: 'Todos os tipos' }),
+          el('option', { value: 'torrent', text: 'Arquivos de torrent' }),
+          el('option', { value: 'hls', text: 'Segmentos HLS' }),
+          el('option', { value: 'metadata', text: 'Metadados' })
+        )
+      ),
+      el('div', { class: 'nxstore-list' }, ...rows),
+      el('div', { class: 'nxstore-foot' },
+        el('div', { class: 'nxstore-footnote', text: selected.size + ' selecionado(s) · ' + fmtSize(selectedBytes) + ' · A exclusão de um arquivo de torrent encerra a sessão que o mantém aberto.' }),
+        el('button', { class: 'nxstore-btn danger', disabled: busy || selected.size === 0, onclick: deleteSelected }, busy ? 'Excluindo…' : 'Excluir selecionados')
+      )
+    );
+  }
+  function selectAvailable() {
+    selected.clear();
+    items.forEach(x => { if (x.deletable) selected.add(x.id); });
+    render();
+  }
+  async function load() {
+    if (busy) return;
+    try {
+      const r = await api('storage/temp/list');
+      items = r.items || [];
+      summary = r;
+      const valid = new Set(items.filter(x => x.deletable).map(x => x.id));
+      selected = new Set([...selected].filter(id => valid.has(id)));
+      render();
+    } catch (e) {
+      root.replaceChildren(el('div', { class: 'nxstore-empty', text: 'Falha ao listar temporários: ' + e.message }));
+    }
+  }
+  async function deleteSelected() {
+    const ids = [...selected];
+    if (!ids.length) return;
+    const bytes = items.reduce((sum, x) => sum + (selected.has(x.id) ? Number(x.size || 0) : 0), 0);
+    if (!confirm('Excluir ' + ids.length + ' arquivo(s) temporário(s), liberando até ' + fmtSize(bytes) + '? Arquivos em uso não serão apagados.')) return;
+    busy = true; render();
+    try {
+      const r = await api('storage/temp/delete', null, { method: 'POST', body: JSON.stringify({ ids: ids }) });
+      selected.clear();
+      toast((r.deleted || 0) + ' arquivo(s) excluído(s) · ' + fmtSize(r.freedBytes || 0) + ' liberados');
+      await load();
+      if (r.blocked) toast(r.blocked + ' item(ns) foram preservados por estarem em uso', 5000);
+    } catch (e) {
+      toast('Falha ao excluir: ' + e.message, 6000);
+    } finally { busy = false; render(); }
+  }
+  body.append(style, root);
+  load();
+  return { destroy() { style.remove(); }, handle() { load(); } };
+}
+
 const APPS = {
   filestation: { id: 'filestation', name: 'File Station', ico: 'filestation', w: 980, h: 600, mount: FileStation },
   photos: { id: 'photos', name: 'Photos', ico: 'photos', w: 900, h: 600, mount: MediaApp('image') },
   videos: { id: 'videos', name: 'Video Station', ico: 'videos', w: 900, h: 600, mount: MediaApp('video') },
   music: { id: 'music', name: 'Audio Station', ico: 'music', w: 640, h: 560, mount: MediaApp('audio') },
   monitor: { id: 'monitor', name: 'Usage Monitor', ico: 'monitor', w: 980, h: 720, mount: ResourceMonitor },
+  playback: { id: 'playback', name: 'Central de reprodução', ico: 'monitor', w: 1080, h: 760, max: true, mount: PlaybackCenter },
+  storage: { id: 'storage', name: 'Armazenamento temporário', ico: 'filestation', w: 1080, h: 760, max: true, mount: TemporaryStorage },
   control: { id: 'control', name: 'Control Panel', ico: 'control', w: 620, h: 600, mount: ControlPanel },
   help: { id: 'help', name: 'NexShare Help', ico: 'help', w: 640, h: 560, mount: Help },
   download: { id: 'download', name: 'Download Station', ico: 'download', w: 960, h: 560, mount: DownloadStation },
