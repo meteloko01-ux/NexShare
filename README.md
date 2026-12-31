@@ -449,7 +449,7 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 
 ## Fork maintenance notes
 
-This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.58** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.59** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 
@@ -491,3 +491,10 @@ The upstream repository and this fork currently have no root-level `LICENSE` fil
 - Split the stalled-first-piece diagnosis into three evidence-based states: not queued, queued with requests but no completed blocks, and actively receiving/writing blocks.
 - Rework the mobile diagnostic drawer to a fixed viewport-height layout with one dedicated inner scroll container, a fixed header, touch scrolling and no nested raw-JSON scroll area.
 - These are observability and usability changes. They make the next test conclusive about picker scheduling versus peer/block delivery; they do not claim to force unavailable blocks.
+
+
+### v1.10.59 — Fix repeated piece-window resets at multi-file boundaries
+- Correct the addon isolation watchdog: it previously inspected the selected file's final torrent piece as its reset sentinel. In multi-file torrents that piece can overlap the following file and is not a reliable indicator that the isolated window was reset.
+- Use an interior piece immediately after the active window as the sentinel, and only when it is strictly before the selected file's final boundary piece.
+- Record unexpected reset counts, sentinel piece/priority and last reset time in the native diagnostic report.
+- Keep the bounded 64 MiB window and normal-download priorities unchanged. This fixes a scheduler-maintenance flaw; successful playback still needs validation against a live swarm and the LG TV.
