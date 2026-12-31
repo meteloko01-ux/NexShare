@@ -449,11 +449,20 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 
 ## Fork maintenance notes
 
-This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.61** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.68** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 
 Local HTTPS uses a self-signed identity generated separately on each installation and stored in Android's private app directory. Use the app's certificate download (`/api/cert`) on a device that must trust local HTTPS/WebDAV. After upgrading from a build that shipped the old shared certificate, remove the old NexShare certificate from the client's trusted-root store and import the new one. Reinstalling the app or clearing its data also creates a new certificate. The private key is not included in the APK or repository.
+
+### v1.10.68 — live HLS and selective temporary storage
+
+- Replaced the unbounded HLS `EVENT` playlist with a sliding live playlist (45 visible segments, 45-segment deletion grace) so the LG player must refresh the manifest as playback advances.
+- Reduced the HLS target duration to 2 seconds for the 1-second segment cadence. HLS segment totals are now tracked cumulatively even when old segment files are removed, preserving the output-ahead limiter.
+- Added authenticated `/api/storage/temp/list` and `/api/storage/temp/delete` endpoints. They expose individual files only inside NexShare-owned temporary Torrent Player sessions, HLS session caches, and orphaned app-private torrent metadata. Active files are marked as protected; user downloads, shared metadata and personal files are excluded.
+- Added a dedicated Playback Center with separate Summary, Torrent, HLS/TV, Events and JSON views, plus a Temporary Storage app with search, category filters, selectable files and per-selection deletion.
+- The panel now treats a partial first piece and a stale TV HLS request stream as distinct warning states. HTTP success and bytes sent are not treated as proof of decoded playback.
+- CI now runs `node --check` on the embedded web UI before building the isolated test APK. This validates syntax and packaging only; playback still requires a physical LG test.
 
 ## License status
 
