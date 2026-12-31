@@ -722,15 +722,32 @@ public class TorrentEngine {
 
             boolean needsIsolation = isolate && (!t.addonPieceIsolationReady
                 || t.addonPieceIsolationDirty || t.addonPieceIsolationFile != file);
-            // prioritizeFiles() applies asynchronously and resets all piece priorities.
-            // Check a piece outside the active window so a late native reset is detected
-            // on the next maintenance pass, rather than reopening the whole torrent.
-            if (isolate && !needsIsolation && last > end
-                    && h.piecePriority(last) != Priority.IGNORE) {
+
+            // Use an interior piece as the isolation sentinel. The final piece of a file
+            // can overlap the next file in a multi-file torrent, so its effective priority
+            // is not a reliable signal that this file's isolation was reset. Using that
+            // boundary as the sentinel could re-ignore/re-prioritize thousands of pieces
+            // every 700 ms while the first piece is downloading.
+            int isolationSentinelPiece = end + 1;
+            boolean hasIsolationSentinel = isolate && isolationSentinelPiece < last;
+            Priority isolationSentinelPriority = hasIsolationSentinel
+                ? h.piecePriority(isolationSentinelPiece) : null;
+            t.addonPieceIsolationSentinelPiece = hasIsolationSentinel
+                ? isolationSentinelPiece : -1;
+            t.addonPieceIsolationSentinelPriority = hasIsolationSentinel
+                ? String.valueOf(isolationSentinelPriority) : "not_available";
+            boolean unexpectedIsolationReset = false;
+            if (isolate && !needsIsolation && hasIsolationSentinel
+                    && isolationSentinelPriority != Priority.IGNORE) {
                 needsIsolation = true;
+                unexpectedIsolationReset = true;
             }
 
             if (needsIsolation) {
+                if (unexpectedIsolationReset) {
+                    t.addonPieceIsolationResetCount++;
+                    t.addonPieceIsolationLastResetAt = System.currentTimeMillis();
+                }
                 int oldFile = t.addonPieceIsolationFile;
                 if (t.addonPieceIsolationReady && oldFile >= 0 && oldFile < fs.numFiles()
                         && oldFile != file) {
@@ -859,7 +876,11 @@ public class TorrentEngine {
 
             out.put("fileIndex", file);
             out.put("priorityStrategy", t.fromAddon && t.ephemeral
-                ? "frontier-gradient-v1" : "full-window-top-priority");
+                ? "frontier-gradient-v2" : "full-window-top-priority");
+            out.put("pieceIsolationResetCount", t.addonPieceIsolationResetCount);
+            out.put("pieceIsolationSentinelPiece", t.addonPieceIsolationSentinelPiece);
+            out.put("pieceIsolationSentinelPriority", t.addonPieceIsolationSentinelPriority);
+            out.put("pieceIsolationLastResetAt", t.addonPieceIsolationLastResetAt);
             PartialPieceInfo firstPartial = partialByPiece.get(first);
             out.put("downloadQueueEntries", downloadQueueEntries);
             out.put("firstPieceQueued", firstPartial != null);
