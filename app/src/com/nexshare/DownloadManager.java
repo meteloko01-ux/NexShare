@@ -66,6 +66,11 @@ public class DownloadManager {
         public volatile int addonPieceWindowEnd = -1;
         public volatile int addonPieceWindowPieces;
         public volatile long addonPieceWindowBytes;
+        /** Detect unexpected repeated resets of the isolated piece-priority window. */
+        public volatile int addonPieceIsolationResetCount;
+        public volatile int addonPieceIsolationSentinelPiece = -1;
+        public volatile String addonPieceIsolationSentinelPriority = "not_available";
+        public volatile long addonPieceIsolationLastResetAt;
         volatile boolean stop;
         Thread thread;
 
@@ -96,6 +101,10 @@ public class DownloadManager {
                     o.put("pieceWindowEnd", addonPieceWindowEnd);
                     o.put("pieceWindowPieces", addonPieceWindowPieces);
                     o.put("pieceWindowBytes", addonPieceWindowBytes);
+                    o.put("pieceIsolationResetCount", addonPieceIsolationResetCount);
+                    o.put("pieceIsolationSentinelPiece", addonPieceIsolationSentinelPiece);
+                    o.put("pieceIsolationSentinelPriority", addonPieceIsolationSentinelPriority);
+                    o.put("pieceIsolationLastResetAt", addonPieceIsolationLastResetAt);
                 }
                 if (awaitingSelection) o.put("awaitingSelection", true);
                 if (selected != null) {
