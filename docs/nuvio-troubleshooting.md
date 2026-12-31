@@ -120,3 +120,12 @@ The monitor now includes the sanitized served playlist preview (the `token` valu
 LG's webOS media-option guidance says that the native player automatically selects HLS when the media URL contains the `.m3u8` suffix (with a supported HLS MIME type). Previously NexShare exposed the playlist at `/api/hls?session=...&file=index.m3u8`; the URL path itself ended at `/api/hls`, so the `.m3u8` existed only in a query parameter. That may prevent the TV's native transport selection even though an HTTP request returns playlist content.
 
 The addon now redirects to `/api/hls/index.m3u8?...` and emits segment URIs as absolute URLs ending in `.ts`. WebApi normalizes `/api/hls/index.m3u8` and `/api/hls/segNNNNNN.ts` into the existing authenticated handler; the old query-based route remains accepted for compatibility. The report includes the actual served playlist, with token values redacted.
+
+
+## v1.10.62: prevent long-GOP HLS startup timeout
+
+The LG log showed an HTTP 503 at approximately the 15-second startup boundary while the addon was converting a long-GOP HEVC MKV. FFmpeg's HLS muxer normally cuts a segment on the next keyframe after `hls_time`; a long GOP can therefore postpone the first complete segment beyond the embedded player's startup deadline.
+
+The HLS muxer now uses `temp_file+split_by_time` with the existing 2-second segment target. This keeps video in stream-copy mode but allows segment boundaries between keyframes, so the first segment can be published without waiting for a distant keyframe. This can affect seeking and some players' handling of non-keyframe segment boundaries, so physical LG playback remains the final validation.
+
+The addon report also counts historical HTTP 503 responses separately for playlist and segment requests, and exposes `lastHlsResponseReason` (`playlist_first_segment_timeout`, `segment_file_missing_after_wait`, or `segment_zero_length`). This prevents a later HTTP 200/206 from hiding an earlier startup 503.
