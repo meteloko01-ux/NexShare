@@ -3461,7 +3461,7 @@ public class WebApi implements HttpServer.Handler {
             addonStreams(req, res, tail, key);
             return true;
         }
-        if (tail.equals("/stream") || tail.equals("/stream/index.m3u8")) {
+        if (tail.equals("/stream")) {
             addonStreamFile(req, res, key);
             return true;
         }
@@ -4120,8 +4120,14 @@ public class WebApi implements HttpServer.Handler {
             want = Integer.parseInt(req.param("i"));
         } catch (Exception ignored) { }
         String probeToken = newAddonProbeToken();
+        // Keep the original addon URL HLS-shaped (/play/index.m3u8) so Nuvio
+        // passes an HLS source to webOS. This intermediate resolver hop stays
+        // extensionless: Nuvio 2.0.8 probes the resolved URL before opening it,
+        // and treating this hop itself as a playlist would consume the one-use
+        // probe during its validation pass. The real stream request redirects
+        // to /api/hls/index.m3u8 after the probe has been consumed.
         StringBuilder u = new StringBuilder(addonBase(req))
-            .append("/addon/").append(key).append("/stream/index.m3u8?h=").append(hash)
+            .append("/addon/").append(key).append("/stream?h=").append(hash)
             .append("&probe=").append(probeToken);
         if (want >= 0) u.append("&i=").append(want);
         for (String raw : req.params("tr")) {
