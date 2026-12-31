@@ -4528,7 +4528,7 @@ public class WebApi implements HttpServer.Handler {
             } else {
                 body.append(line);
             }
-            body.append('\\n');
+            body.append((char) 10);
         }
 
         String playlistBody = body.toString();
