@@ -33,7 +33,7 @@ public final class LiveHls {
     private static final long SOURCE_WAIT_MS = 120_000L;
     /** Limit how much addon HLS video FFmpeg can generate beyond what the TV consumed. */
     public static final long DEFAULT_ADDON_AHEAD_LIMIT_BYTES = 128L * 1024L * 1024L;
-    private static final int TARGET_DURATION = 6;
+    private static final int TARGET_DURATION = 2;
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
     private static final AtomicInteger STARTING = new AtomicInteger();
     private static File root;
@@ -60,6 +60,12 @@ public final class LiveHls {
         public volatile String state = "FFmpeg iniciado; aguardando dados do torrent";
         private final AtomicLong inputBytes = new AtomicLong();
         private final AtomicLong httpBytes = new AtomicLong();
+        // Segment files are deleted as the live playlist slides. Keep monotonic lifetime totals
+        // so the output-ahead limiter does not mistake deleted old segments for consumed media.
+        private final Set<String> accountedSegments = java.util.Collections.newSetFromMap(
+            new ConcurrentHashMap<String, Boolean>());
+        private final AtomicLong generatedBytesTotal = new AtomicLong();
+        private final AtomicInteger generatedSegmentsTotal = new AtomicInteger();
         private final StringBuilder tail = new StringBuilder();
 
         Session(String id, String key, File dir, File source, Process process,
@@ -84,17 +90,24 @@ public final class LiveHls {
             try { return !closed && process.isAlive(); }
             catch (Throwable ignored) { return false; }
         }
-        public long generatedBytes() {
-            long total = 0;
+        private void accountGeneratedSegments() {
             File[] files = dir.listFiles();
-            if (files != null) for (File file : files) {
-                if (file.isFile() && (file.getName().endsWith(".ts")
-                        || file.getName().endsWith(".ts.tmp"))) {
-                    long len = file.length();
-                    if (len > 0) total += len;
+            if (files == null) return;
+            for (File file : files) {
+                String name = file.getName();
+                // FFmpeg writes *.ts.tmp and atomically renames it to *.ts on completion.
+                if (!file.isFile() || !name.endsWith(".ts")) continue;
+                if (!accountedSegments.add(name)) continue;
+                long len = file.length();
+                if (len > 0) {
+                    generatedBytesTotal.addAndGet(len);
+                    generatedSegmentsTotal.incrementAndGet();
                 }
             }
-            return total;
+        }
+        public long generatedBytes() {
+            accountGeneratedSegments();
+            return generatedBytesTotal.get();
         }
 
         /** Generated media that the TV has not consumed yet (retries are counted as sent). */
@@ -102,12 +115,8 @@ public final class LiveHls {
             return Math.max(0L, generatedBytes() - httpBytesSent());
         }
         public int generatedSegments() {
-            int total = 0;
-            File[] files = dir.listFiles();
-            if (files != null) for (File file : files) {
-                if (file.isFile() && file.getName().endsWith(".ts")) total++;
-            }
-            return total;
+            accountGeneratedSegments();
+            return generatedSegmentsTotal.get();
         }
         public String errorTail() {
             synchronized (tail) { return tail.toString(); }
@@ -232,12 +241,14 @@ public final class LiveHls {
                 // Zero disables the interleave bound and can stall first HLS output on dual-audio MKV.
                 // Keep FFmpeg's bounded default so a sparse secondary stream cannot hold the muxer forever.
                 cmd.add("-flush_packets"); cmd.add("1");
-                // Start the first 2 s HLS fragment on time instead of waiting for the next keyframe.
-                // This avoids the LG player startup timeout on long-GOP HEVC sources while keeping video copy.
+                // Use a sliding LIVE playlist instead of an unbounded EVENT playlist. The LG
+                // GStreamer client consumed the original long EVENT manifest but did not reliably
+                // advance to segments appended later, leaving playback stuck at the manifest tail.
+                // Keep a short rewind margin while deleting segments already evicted from the list.
                 cmd.add("-hls_time"); cmd.add("1");
-                cmd.add("-hls_list_size"); cmd.add("0");
-                cmd.add("-hls_playlist_type"); cmd.add("event");
-                cmd.add("-hls_flags"); cmd.add("temp_file+split_by_time");
+                cmd.add("-hls_list_size"); cmd.add("45");
+                cmd.add("-hls_delete_threshold"); cmd.add("45");
+                cmd.add("-hls_flags"); cmd.add("delete_segments+temp_file+split_by_time");
                 // Do not emit EXT-X-ALLOW-CACHE: webOS TV's native player does not support it.
                 cmd.add("-hls_segment_filename");
                 cmd.add(new File(dir, "seg%06d.ts").getAbsolutePath());
@@ -344,8 +355,7 @@ public final class LiveHls {
         return "#EXTM3U\n"
             + "#EXT-X-VERSION:3\n"
             + "#EXT-X-TARGETDURATION:" + TARGET_DURATION + "\n"
-            + "#EXT-X-MEDIA-SEQUENCE:0\n"
-            + "#EXT-X-PLAYLIST-TYPE:EVENT\n";
+            + "#EXT-X-MEDIA-SEQUENCE:0\n";
     }
 
     private static String normalizeTargetDuration(String source) {
@@ -383,7 +393,36 @@ public final class LiveHls {
         return STARTING.get() > 0 || activeSessions() > 0;
     }
 
-    public static void stop(String id) {
+    public static void stop(String id) { stop(id, true); }
+
+    /** Stops HLS but keeps the torrent payload so the storage manager can delete selected files only. */
+    public static void stopForTaskPreserveTorrent(String taskId) {
+        if (taskId == null) return;
+        for (Session session : new ArrayList<>(SESSIONS.values())) {
+            if (session.ref != null && taskId.equals(session.ref.taskId())) stop(session.id, false);
+        }
+    }
+
+    public static boolean hasActiveSessionForTask(String taskId) {
+        if (taskId == null) return false;
+        for (Session session : SESSIONS.values()) {
+            if (session.ref != null && taskId.equals(session.ref.taskId()) && session.processAlive()) return true;
+        }
+        return false;
+    }
+
+    public static boolean isSessionDirectoryActive(File dir) {
+        if (dir == null) return false;
+        String path = dir.getAbsolutePath();
+        long now = System.currentTimeMillis();
+        for (Session session : SESSIONS.values()) {
+            if (!path.equals(session.dir.getAbsolutePath())) continue;
+            if (session.processAlive() || now - session.lastAccess < 15_000L) return true;
+        }
+        return false;
+    }
+
+    private static void stop(String id, boolean releaseTorrent) {
         Session session = id == null ? null : SESSIONS.remove(id);
         if (session == null) return;
         session.closed = true;
@@ -415,7 +454,7 @@ public final class LiveHls {
         catch (Throwable ignored) { alive = !stopped; }
         if (stopped || !alive) {
             deleteTree(session.dir);
-            if (session.ref != null && !hasSessionForTask(session.ref.taskId())) {
+            if (releaseTorrent && session.ref != null && !hasSessionForTask(session.ref.taskId())) {
                 session.ref.releaseIfEphemeral();
             }
         } else {
