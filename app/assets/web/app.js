@@ -4126,9 +4126,9 @@ function DebridHub(body, win) {
 
   function buildAddonMonitor() {
     const css = [
-      '.nxm-root{position:relative;overflow:hidden;border:1px solid #23364b;border-radius:16px;background:radial-gradient(circle at 90% 0%,#183653 0,transparent 35%),linear-gradient(145deg,#0b1421,#101e2c 62%,#0b1725);color:#e8f1fa;height:min(82vh,860px);min-height:520px;display:flex;flex-direction:column;box-shadow:0 12px 32px rgba(2,8,23,.18)}',
+      '.nxm-root{position:relative;overflow:hidden;border:0;border-radius:0;background:radial-gradient(circle at 90% 0%,#183653 0,transparent 35%),linear-gradient(145deg,#0b1421,#101e2c 62%,#0b1725);color:#e8f1fa;height:100%;min-height:0;display:flex;flex-direction:column;box-shadow:none}',
       '.nxm-root *{box-sizing:border-box}',
-      '@supports(height:100dvh){.nxm-root{height:min(82dvh,860px)}}',
+      '@supports(height:100dvh){.nxm-root{height:100%;min-height:0}}',
       '.nxm-main{padding:16px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}',
       '.nxm-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}',
       '.nxm-eyebrow{font-size:10px;letter-spacing:1.6px;font-weight:800;color:#7fa9ca}',
@@ -4356,6 +4356,12 @@ function DebridHub(body, win) {
     const output = Number(r.ffmpegOutputBytes || 0);
     const err = String(r.lastError || (task && task.error) || '').trim();
     const ffErr = String(r.ffmpegError || '').trim();
+    const sessionSegmentAt = Number(r.hlsSessionLastSegmentAt || 0);
+    const sessionSegmentCount = Number(r.hlsSessionSegmentRequests || 0);
+    const sessionLastSegmentStatus = Number(r.hlsSessionLastSegmentStatus || 0);
+    const sessionLastSegmentName = String(r.hlsSessionLastSegmentName || '');
+    const ahead = Number(r.ffmpegAheadBytes || 0);
+    const aheadLimit = Number(r.ffmpegAheadLimitBytes || 0);
     const metadataErr = /metadados?.{0,30}n[aã]o chegaram|metadata.{0,20}timeout/i.test(err);
 
     if (hlsStatus === 401) return {
@@ -4395,6 +4401,19 @@ function DebridHub(body, win) {
       reason: 'O último recurso HLS respondeu HTTP ' + hlsStatus + '. O pedido não terminou com sucesso.',
       next: 'Use o histórico para localizar se a falha foi na playlist ou em um segmento.'
     };
+    if (r.hlsProcessAlive && sessionSegmentCount > 0 && sessionSegmentAt > 0
+        && Date.now() - sessionSegmentAt > 12000) {
+      const idleSeconds = Math.round((Date.now() - sessionSegmentAt) / 1000);
+      const nearLimit = aheadLimit > 0 && ahead >= aheadLimit * 0.85;
+      return {
+        level: 'warn',
+        title: nearLimit ? 'A TV parou de consumir HLS; FFmpeg chegou ao limite de buffer'
+          : 'A TV deixou de pedir novos segmentos HLS',
+        reason: 'A sessão registrou ' + sessionSegmentCount + ' pedido(s) de segmento. O último (' + (sessionLastSegmentName || 'segmento desconhecido') + ') foi há ' + idleSeconds + ' s, status ' + (sessionLastSegmentStatus || 'sem resposta registrada') + '. '
+          + (nearLimit ? 'O FFmpeg está com ' + fmtSize(ahead) + ' de ' + fmtSize(aheadLimit) + ' à frente e pausou a leitura para não encher o armazenamento.' : 'O processo FFmpeg continua ativo, mas não há pedidos recentes da TV.'),
+        next: 'Confira se a TV ainda atualiza o manifesto e se o último número de segmento está avançando. Esse estado não prova falha do torrent nem confirma decodificação.'
+      };
+    }
     const lastSegmentPath = String(r.lastHlsRequestPath || r.lastHlsRequest || '');
     const recentSegmentDelivery = hlsRequestAt > 0
       && Date.now() - hlsRequestAt < 12000
@@ -5300,7 +5319,7 @@ $('#loginForm').addEventListener('submit', async e => {
 function PlaybackCenter(body, win) {
   const style = document.createElement('style');
   style.textContent = [
-    '.nxplay{height:calc(100vh - 150px);min-height:540px;display:flex;flex-direction:column;overflow:hidden;border:1px solid #24384c;border-radius:18px;background:linear-gradient(145deg,#0b1420,#102236 58%,#0b1724);color:#e7f0f8;box-shadow:0 16px 42px rgba(2,8,23,.18)}',
+    '.nxplay{height:100%;min-height:0;width:100%;display:block;overflow-x:hidden;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;background:linear-gradient(145deg,#0b1420,#102236 58%,#0b1724);color:#e7f0f8;border:0;border-radius:0;box-shadow:none;touch-action:pan-y}',
     '.nxplay *{box-sizing:border-box}',
     '.nxplay-head{padding:18px 20px;border-bottom:1px solid #263c50;display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;background:rgba(13,29,44,.9)}',
     '.nxplay-kicker{font-size:10px;letter-spacing:1.6px;color:#7fa9ca;font-weight:800}',
@@ -5310,10 +5329,10 @@ function PlaybackCenter(body, win) {
     '.nxplay-btn{border:1px solid #35536d;background:#1b3044;color:#e2edf6;padding:9px 12px;border-radius:10px;font-size:11px;font-weight:800;cursor:pointer}',
     '.nxplay-btn.primary{background:#16776d;border-color:#238f82;color:#fff}',
     '.nxplay-btn:disabled{opacity:.45;cursor:default}',
-    '.nxplay-tabs{display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid #263c50;overflow:auto;background:#0d1b29;flex:none}',
+    '.nxplay-tabs{display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid #263c50;overflow-x:auto;overflow-y:hidden;background:#0d1b29;flex-wrap:wrap}',
     '.nxplay-tab{border:1px solid transparent;background:transparent;color:#9fb2c5;border-radius:9px;padding:9px 12px;font-size:11px;font-weight:800;white-space:nowrap;cursor:pointer}',
     '.nxplay-tab.active{border-color:#315a72;background:#18334a;color:#f3f8fc}',
-    '.nxplay-body{padding:16px;overflow:auto;flex:1;min-height:0;overscroll-behavior:contain}',
+    '.nxplay-body{padding:16px;overflow:visible;min-height:0;overscroll-behavior:contain}',
     '.nxplay-status{padding:15px 16px;border:1px solid #38536a;border-radius:14px;background:#142b3e;margin-bottom:13px}',
     '.nxplay-status.warn{border-color:#87642a;background:#322915}.nxplay-status.bad{border-color:#82364b;background:#351923}.nxplay-status.ok{border-color:#266a55;background:#103229}.nxplay-status.info{border-color:#315a72;background:#142c41}',
     '.nxplay-status-title{font-size:17px;font-weight:850;color:#f7fbff}.nxplay-status-reason{font-size:12px;color:#bfd0de;line-height:1.55;margin-top:7px}.nxplay-status-next{font-size:11px;color:#91b6ce;margin-top:8px;line-height:1.5}',
@@ -5331,7 +5350,7 @@ function PlaybackCenter(body, win) {
     '.nxplay-event{padding:11px 0;border-bottom:1px solid #263d50}.nxplay-event:last-child{border-bottom:0}.nxplay-event-title{font-size:11px;font-weight:800;color:#e8f1f8}.nxplay-event-detail{font-size:10px;color:#8ea8bb;margin-top:4px;line-height:1.5;overflow-wrap:anywhere}.nxplay-event-time{font-size:9px;color:#6e8ba3;margin-top:3px}',
     '.nxplay-raw{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;background:#07111b;border:1px solid #2a4156;color:#b8d2e5;padding:12px;border-radius:10px;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}',
     '.nxplay-foot{font-size:10px;color:#819bb0;margin-top:12px;line-height:1.5}',
-    '@media(max-width:700px){.nxplay{height:calc(100vh - 122px);min-height:500px}.nxplay-head{padding:14px}.nxplay-title{font-size:19px}.nxplay-body{padding:11px}.nxplay-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.nxplay-value{font-size:16px}.nxplay-kv{grid-template-columns:1fr;gap:3px}.nxplay-piece{grid-template-columns:38px 1fr 1fr;font-size:9px}}'
+    '@media(max-width:700px){.nxplay{height:100%;min-height:0}.nxplay-head{padding:14px}.nxplay-title{font-size:19px}.nxplay-body{padding:11px}.nxplay-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.nxplay-value{font-size:16px}.nxplay-kv{grid-template-columns:1fr;gap:3px}.nxplay-piece{grid-template-columns:38px 1fr 1fr;font-size:9px}}'
   ].join('\n');
   const root = el('div', { class: 'nxplay' });
   let snapshot = null;
@@ -5532,6 +5551,15 @@ function PlaybackCenter(body, win) {
         kv('Erro / stderr', r.ffmpegError),
         kv('Bytes nesta tentativa', fmtSize(r.bytesSentThisRequest || 0))
       ]),
+      panel('Atividade real desta sessão HLS', [
+        kv('Pedidos de manifesto', r.hlsSessionPlaylistRequests || 0),
+        kv('Último manifesto', r.hlsSessionLastPlaylistAt ? new Date(r.hlsSessionLastPlaylistAt).toLocaleTimeString() : '—'),
+        kv('Segmentos solicitados', r.hlsSessionSegmentRequests || 0),
+        kv('Último segmento', (r.hlsSessionLastSegmentName || '—') + ' · HTTP ' + (r.hlsSessionLastSegmentStatus || '—')),
+        kv('Último segmento solicitado', r.hlsSessionLastSegmentAt ? new Date(r.hlsSessionLastSegmentAt).toLocaleTimeString() : '—'),
+        kv('Bytes do último segmento', fmtSize(r.hlsSessionLastSegmentBytes || 0)),
+        kv('Janela anunciada', (r.hlsSessionPlaylistFirstSegment >= 0 ? r.hlsSessionPlaylistFirstSegment : '—') + ' → ' + (r.hlsSessionPlaylistLastSegment >= 0 ? r.hlsSessionPlaylistLastSegment : '—') + ' · ' + (r.hlsSessionPlaylistSegmentCount || 0) + ' segmentos')
+      ]),
       panel('Cliente e playlist', [
         kv('User-Agent', r.lastHlsUserAgent, true),
         kv('Caminho solicitado', r.lastHlsRequestPath, true),
@@ -5634,7 +5662,7 @@ function PlaybackCenter(body, win) {
 function TemporaryStorage(body, win) {
   const style = document.createElement('style');
   style.textContent = [
-    '.nxstore{height:calc(100vh - 150px);min-height:540px;display:flex;flex-direction:column;overflow:hidden;border:1px solid #d9e2eb;border-radius:18px;background:#f7f9fc;color:#172536;box-shadow:0 14px 36px rgba(15,23,42,.10)}',
+    '.nxstore{height:100%;min-height:0;width:100%;display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;border:0;border-radius:0;background:#f7f9fc;color:#172536;box-shadow:none}',
     '.nxstore *{box-sizing:border-box}',
     '.nxstore-head{padding:18px 20px;background:#fff;border-bottom:1px solid #e3e9f0;display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}',
     '.nxstore-kicker{font-size:10px;letter-spacing:1.4px;color:#66839e;font-weight:850}.nxstore-title{font-size:22px;font-weight:850;margin-top:5px}.nxstore-sub{font-size:12px;color:#66798d;margin-top:5px;line-height:1.5;max-width:650px}',
@@ -5642,9 +5670,9 @@ function TemporaryStorage(body, win) {
     '.nxstore-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:12px 16px;background:#f0f4f8;border-bottom:1px solid #e1e8ef}',
     '.nxstore-stat{background:#fff;border:1px solid #e0e7ee;border-radius:11px;padding:10px 12px}.nxstore-stat-label{font-size:10px;color:#687e91;font-weight:800;text-transform:uppercase}.nxstore-stat-value{font-size:18px;font-weight:850;margin-top:5px;font-variant-numeric:tabular-nums}.nxstore-stat-hint{font-size:10px;color:#8092a2;margin-top:3px}',
     '.nxstore-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:11px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.nxstore-tools input,.nxstore-tools select{border:1px solid #ccd8e3;border-radius:9px;background:#fff;padding:9px 10px;font-size:12px;color:#21384d}.nxstore-tools input{flex:1;min-width:160px}',
-    '.nxstore-list{flex:1;min-height:0;overflow:auto;padding:11px 13px 18px}.nxstore-row{display:flex;align-items:center;gap:10px;padding:11px 10px;background:#fff;border:1px solid #e1e8ef;border-radius:11px;margin-bottom:7px;min-width:0}.nxstore-row.disabled{background:#f2f5f8;opacity:.75}.nxstore-check{width:18px;height:18px;flex:none}.nxstore-fileicon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#edf3f8;color:#42637d;font-size:17px;flex:none}.nxstore-main{min-width:0;flex:1}.nxstore-name{font-size:12px;font-weight:800;overflow-wrap:anywhere;color:#1a3044}.nxstore-path{font-size:10px;color:#8191a0;overflow-wrap:anywhere;margin-top:3px}.nxstore-reason{font-size:10px;color:#9b6b2a;margin-top:4px;line-height:1.4}.nxstore-size{font-size:11px;font-weight:800;color:#3b5368;white-space:nowrap}.nxstore-single-delete{padding:7px 9px;font-size:10px;flex:none}',
+    '.nxstore-list{flex:none;min-height:0;overflow:visible;padding:11px 13px 18px}.nxstore-row{display:flex;align-items:center;gap:10px;padding:11px 10px;background:#fff;border:1px solid #e1e8ef;border-radius:11px;margin-bottom:7px;min-width:0}.nxstore-row.disabled{background:#f2f5f8;opacity:.75}.nxstore-check{width:18px;height:18px;flex:none}.nxstore-fileicon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#edf3f8;color:#42637d;font-size:17px;flex:none}.nxstore-main{min-width:0;flex:1}.nxstore-name{font-size:12px;font-weight:800;overflow-wrap:anywhere;color:#1a3044}.nxstore-path{font-size:10px;color:#8191a0;overflow-wrap:anywhere;margin-top:3px}.nxstore-reason{font-size:10px;color:#9b6b2a;margin-top:4px;line-height:1.4}.nxstore-size{font-size:11px;font-weight:800;color:#3b5368;white-space:nowrap}.nxstore-single-delete{padding:7px 9px;font-size:10px;flex:none}',
     '.nxstore-empty{padding:42px 20px;text-align:center;color:#718397;font-size:13px}.nxstore-foot{padding:10px 16px;background:#fff;border-top:1px solid #e3e9f0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.nxstore-footnote{font-size:10px;color:#718398;line-height:1.4}',
-    '@media(max-width:700px){.nxstore{height:calc(100vh - 122px);min-height:500px}.nxstore-head{padding:14px}.nxstore-title{font-size:19px}.nxstore-summary{grid-template-columns:repeat(2,minmax(0,1fr));padding:9px}.nxstore-tools{padding:9px}.nxstore-list{padding:8px}.nxstore-size{font-size:10px}}'
+    '@media(max-width:700px){.nxstore{height:100%;min-height:0}.nxstore-head{padding:14px}.nxstore-title{font-size:19px}.nxstore-summary{grid-template-columns:repeat(2,minmax(0,1fr));padding:9px}.nxstore-tools{padding:9px}.nxstore-list{padding:8px}.nxstore-row{align-items:flex-start;gap:8px}.nxstore-main{min-width:0}.nxstore-name{font-size:12px}.nxstore-size{font-size:10px}.nxstore-single-delete{padding:8px 10px}}'
   ].join('\n');
   const root = el('div', { class: 'nxstore' });
   let items = [];

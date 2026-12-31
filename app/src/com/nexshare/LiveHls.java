@@ -68,6 +68,17 @@ public final class LiveHls {
         private final AtomicLong generatedBytesTotal = new AtomicLong();
         private final AtomicInteger generatedSegmentsTotal = new AtomicInteger();
         private final StringBuilder tail = new StringBuilder();
+        private final AtomicInteger playlistRequests = new AtomicInteger();
+        private final AtomicInteger segmentRequests = new AtomicInteger();
+        private final AtomicLong lastPlaylistAt = new AtomicLong();
+        private final AtomicLong lastSegmentAt = new AtomicLong();
+        private final AtomicLong lastSegmentResponseAt = new AtomicLong();
+        private final AtomicLong lastSegmentBytes = new AtomicLong();
+        private volatile int lastPlaylistFirstSegment = -1;
+        private volatile int lastPlaylistLastSegment = -1;
+        private volatile int lastPlaylistSegmentCount;
+        private volatile String lastSegmentName = "";
+        private volatile int lastSegmentStatus;
 
         Session(String id, String key, File dir, File source, Process process,
                 DownloadManager.StreamRef ref, long aheadLimitBytes) {
@@ -83,6 +94,72 @@ public final class LiveHls {
 
         public void touch() { lastAccess = System.currentTimeMillis(); }
         public File segment(String name) { return new File(dir, name); }
+
+        public void notePlaylistRequest() {
+            playlistRequests.incrementAndGet();
+            lastPlaylistAt.set(System.currentTimeMillis());
+        }
+
+        public void notePlaylistManifest(String text) {
+            int first = Integer.MAX_VALUE;
+            int last = -1;
+            int count = 0;
+            if (text != null) {
+                int pos = 0;
+                while ((pos = text.indexOf("seg", pos)) >= 0) {
+                    int start = pos + 3;
+                    int end = start + 6;
+                    if (end + 3 <= text.length()
+                            && text.charAt(end) == '.'
+                            && text.charAt(end + 1) == 't'
+                            && text.charAt(end + 2) == 's') {
+                        int value = 0;
+                        boolean valid = true;
+                        for (int i = start; i < end; i++) {
+                            char c = text.charAt(i);
+                            if (c < '0' || c > '9') { valid = false; break; }
+                            value = value * 10 + (c - '0');
+                        }
+                        if (valid) {
+                            first = Math.min(first, value);
+                            last = Math.max(last, value);
+                            count++;
+                        }
+                    }
+                    pos = start;
+                }
+            }
+            lastPlaylistFirstSegment = count == 0 ? -1 : first;
+            lastPlaylistLastSegment = count == 0 ? -1 : last;
+            lastPlaylistSegmentCount = count;
+        }
+
+        public void noteSegmentRequest(String name) {
+            segmentRequests.incrementAndGet();
+            lastSegmentAt.set(System.currentTimeMillis());
+            lastSegmentName = name == null ? "" : name;
+            lastSegmentStatus = 0;
+            lastSegmentBytes.set(0L);
+        }
+
+        public void noteSegmentResponse(String name, int status, long bytes) {
+            lastSegmentResponseAt.set(System.currentTimeMillis());
+            lastSegmentName = name == null ? "" : name;
+            lastSegmentStatus = status;
+            lastSegmentBytes.set(Math.max(0L, bytes));
+        }
+
+        public int playlistRequests() { return playlistRequests.get(); }
+        public int segmentRequests() { return segmentRequests.get(); }
+        public long lastPlaylistAt() { return lastPlaylistAt.get(); }
+        public long lastSegmentAt() { return lastSegmentAt.get(); }
+        public long lastSegmentResponseAt() { return lastSegmentResponseAt.get(); }
+        public long lastSegmentBytes() { return lastSegmentBytes.get(); }
+        public int lastPlaylistFirstSegment() { return lastPlaylistFirstSegment; }
+        public int lastPlaylistLastSegment() { return lastPlaylistLastSegment; }
+        public int lastPlaylistSegmentCount() { return lastPlaylistSegmentCount; }
+        public String lastSegmentName() { return lastSegmentName; }
+        public int lastSegmentStatus() { return lastSegmentStatus; }
         public long inputBytes() { return inputBytes.get(); }
         public long httpBytesSent() { return httpBytes.get(); }
         void addInputBytes(long n) { if (n > 0) inputBytes.addAndGet(n); }
@@ -245,9 +322,11 @@ public final class LiveHls {
                 // Use a sliding LIVE playlist instead of an unbounded EVENT playlist. The LG
                 // GStreamer client consumed the original long EVENT manifest but did not reliably
                 // advance to segments appended later, leaving playback stuck at the manifest tail.
-                // Keep a short rewind margin while deleting segments already evicted from the list.
+                // Keep a two-minute rolling manifest. The earlier 45-segment window left
+                // older webOS/GStreamer clients with too little room to recover after delayed
+                // playlist reloads. Segment files remain bounded by the live list + delete threshold.
                 cmd.add("-hls_time"); cmd.add("1");
-                cmd.add("-hls_list_size"); cmd.add("45");
+                cmd.add("-hls_list_size"); cmd.add("120");
                 cmd.add("-hls_delete_threshold"); cmd.add("45");
                 cmd.add("-hls_flags"); cmd.add("delete_segments+temp_file+split_by_time");
                 // Do not emit EXT-X-ALLOW-CACHE: webOS TV's native player does not support it.

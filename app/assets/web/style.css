@@ -752,3 +752,18 @@ table.dl .pct { font-size: 11px; color: var(--text-3); }
     box-shadow: none;
   }
 }
+
+
+/* ---------- Full-surface app layouts ---------- */
+@media (max-width: 760px) {
+  body.app-open .window .win-body { display: flex; min-height: 0; }
+  body.app-open .window .win-body > * { width: 100%; max-width: 100%; min-width: 0; min-height: 0; }
+  body.app-open .window .win-body > .nxstore,
+  body.app-open .window .win-body > .nxplay,
+  body.app-open .window .win-body > .nxm-root {
+    height: 100% !important;
+    max-height: 100% !important;
+  }
+  body.app-open .window .win-body > .nxstore { overflow-y: auto; overflow-x: hidden; }
+  body.app-open .window .win-body > .nxplay { overflow-y: auto; overflow-x: hidden; }
+}

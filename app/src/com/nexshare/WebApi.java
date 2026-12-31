@@ -951,6 +951,7 @@ public class WebApi implements HttpServer.Handler {
         if (session.ref != null) session.ref.touch();
 
         if ("index.m3u8".equals(name)) {
+            session.notePlaylistRequest();
             String playlist = LiveHls.playlistText(session);
             // LG/GStreamer treats a zero-segment EVENT playlist as an invalid source
             // and does not reload it. Hold the first request until a real, atomically
@@ -1007,6 +1008,7 @@ public class WebApi implements HttpServer.Handler {
                 body.append('\n');
             }
             String playlistBody = body.toString();
+            session.notePlaylistManifest(playlistBody);
             lastHlsPlaylistBytes = playlistBody.getBytes(StandardCharsets.UTF_8).length;
             lastHlsPlaylistSegmentCount = segmentUris;
             lastHlsPlaylistFirstSegmentUrl = sanitizeHlsPlaylist(firstSegmentUrl);
@@ -1030,6 +1032,7 @@ public class WebApi implements HttpServer.Handler {
             res.error(400, "arquivo inválido");
             return;
         }
+        session.noteSegmentRequest(name);
         File segment = session.segment(name);
         long waitUntil = System.currentTimeMillis() + 8000L;
         while (!segment.isFile() && session.processAlive()
@@ -1045,9 +1048,11 @@ public class WebApi implements HttpServer.Handler {
                 res.header("Retry-After", "1");
                 res.header("Cache-Control", "no-store");
                 completeHlsRequest(503, "segment_file_missing_after_wait");
+                session.noteSegmentResponse(name, 503, 0L);
                 res.error(503, "segmento ainda está sendo gerado");
             } else {
                 completeHlsRequest(410);
+                session.noteSegmentResponse(name, 410, 0L);
                 res.error(410, "segmento não existe mais; sessão encerrada");
             }
             return;
@@ -1060,6 +1065,7 @@ public class WebApi implements HttpServer.Handler {
                 res.header("Cache-Control", "no-store");
             }
             completeHlsRequest(status, status == 503 ? "segment_zero_length" : "segment_empty_after_session_end");
+            session.noteSegmentResponse(name, status, 0L);
             res.error(status, "segmento vazio ou ainda não finalizado");
             return;
         }
@@ -1079,6 +1085,7 @@ public class WebApi implements HttpServer.Handler {
             if (start >= len || start > end) {
                 res.header("Content-Range", "bytes */" + len);
                 completeHlsRequest(416);
+                session.noteSegmentResponse(name, 416, 0L);
                 res.error(416, "range inválido");
                 return;
             }
@@ -1092,6 +1099,7 @@ public class WebApi implements HttpServer.Handler {
         completeHlsRequest(responseStatus);
         if ("HEAD".equalsIgnoreCase(req.method)) {
             res.begin(responseStatus, "video/mp2t", count);
+            session.noteSegmentResponse(name, responseStatus, 0L);
             return;
         }
         OutputStream output = trackAddonOutput(req,
@@ -1107,6 +1115,10 @@ public class WebApi implements HttpServer.Handler {
                 left -= n;
             }
             output.flush();
+            session.noteSegmentResponse(name, responseStatus, count);
+        } catch (IOException e) {
+            session.noteSegmentResponse(name, 499, 0L);
+            throw e;
         }
     }
 
@@ -4027,6 +4039,17 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsSegments", hls.generatedSegments());
             put(out, "hlsHttpBytesSent", hls.httpBytesSent());
             put(out, "hlsProcessAlive", hls.processAlive());
+            put(out, "hlsSessionPlaylistRequests", hls.playlistRequests());
+            put(out, "hlsSessionSegmentRequests", hls.segmentRequests());
+            put(out, "hlsSessionLastPlaylistAt", hls.lastPlaylistAt());
+            put(out, "hlsSessionLastSegmentAt", hls.lastSegmentAt());
+            put(out, "hlsSessionLastSegmentResponseAt", hls.lastSegmentResponseAt());
+            put(out, "hlsSessionLastSegmentName", hls.lastSegmentName());
+            put(out, "hlsSessionLastSegmentStatus", hls.lastSegmentStatus());
+            put(out, "hlsSessionLastSegmentBytes", hls.lastSegmentBytes());
+            put(out, "hlsSessionPlaylistSegmentCount", hls.lastPlaylistSegmentCount());
+            put(out, "hlsSessionPlaylistFirstSegment", hls.lastPlaylistFirstSegment());
+            put(out, "hlsSessionPlaylistLastSegment", hls.lastPlaylistLastSegment());
         } else {
             put(out, "ffmpegAheadBytes", 0);
             put(out, "ffmpegAheadLimitBytes", Settings.addonHlsAheadLimitMiB(ctx) * 1024L * 1024L);
@@ -4039,6 +4062,17 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsSegments", 0);
             put(out, "hlsHttpBytesSent", 0);
             put(out, "hlsProcessAlive", false);
+            put(out, "hlsSessionPlaylistRequests", 0);
+            put(out, "hlsSessionSegmentRequests", 0);
+            put(out, "hlsSessionLastPlaylistAt", 0);
+            put(out, "hlsSessionLastSegmentAt", 0);
+            put(out, "hlsSessionLastSegmentResponseAt", 0);
+            put(out, "hlsSessionLastSegmentName", "");
+            put(out, "hlsSessionLastSegmentStatus", 0);
+            put(out, "hlsSessionLastSegmentBytes", 0);
+            put(out, "hlsSessionPlaylistSegmentCount", 0);
+            put(out, "hlsSessionPlaylistFirstSegment", -1);
+            put(out, "hlsSessionPlaylistLastSegment", -1);
         }
         JSONArray tasks = new JSONArray();
         for (DownloadManager.Task task : dm.getTorrentTasks()) {
@@ -4731,6 +4765,7 @@ public class WebApi implements HttpServer.Handler {
         // Record the request against the original .m3u8 route. This User-Agent is
         // the client actually reading the manifest (not a historical play counter).
         beginHlsRequest(req, "index.m3u8");
+        session.notePlaylistRequest();
         session.touch();
         ref.touch();
 
@@ -4787,6 +4822,7 @@ public class WebApi implements HttpServer.Handler {
         }
 
         String playlistBody = body.toString();
+        session.notePlaylistManifest(playlistBody);
         lastHlsPlaylistBytes = playlistBody.getBytes(StandardCharsets.UTF_8).length;
         lastHlsPlaylistSegmentCount = segmentUris;
         lastHlsPlaylistFirstSegmentUrl = sanitizeHlsPlaylist(firstSegmentUrl);
