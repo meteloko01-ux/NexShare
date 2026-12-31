@@ -1,5 +1,6 @@
 /* NexShare web desktop: DSM-style UI for browsing and sharing the phone's files. */
 'use strict';
+// v1.10.68: report only recent HLS segment delivery as success; expose per-file temp deletion.
 
 // ---------------------------------------------------------------- helpers
 
