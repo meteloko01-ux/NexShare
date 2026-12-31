@@ -4812,9 +4812,11 @@ function DebridHub(body, win) {
     const target = $('#addonMonitorDetails');
     if (!target) return;
     const pd = task && task.pieceDiagnostics;
-    const requestDuration = r.lastRequestAt && r.lastRequestEndedAt
-      ? Math.max(0, Number(r.lastRequestEndedAt) - Number(r.lastRequestAt)) + ' ms'
-      : r.lastRequestAt ? 'Ainda em andamento / sem horário final' : '—';
+    const requestDuration = r.lastAddonRequestInFlight
+      ? Math.round(Number(r.lastAddonRequestAgeMs || 0) / 1000) + ' s · em andamento'
+      : r.lastRequestAt && r.lastRequestEndedAt && Number(r.lastRequestEndedAt) >= Number(r.lastRequestAt)
+        ? (Number(r.lastRequestEndedAt) - Number(r.lastRequestAt)) + ' ms'
+        : r.lastRequestAt ? 'Sem horário final confiável' : '—';
     const taskState = task
       ? (task.error ? 'Erro' : task.awaitingSelection ? 'Aguardando metadados/seleção' : String(task.status || '—'))
       : 'Nenhuma tarefa torrent';
@@ -4834,6 +4836,9 @@ function DebridHub(body, win) {
       addonMonitorKV('Estado da tarefa', taskState),
       addonMonitorKV('Último pedido', r.lastRequestAt ? new Date(r.lastRequestAt).toLocaleString() : 'Nenhum'),
       addonMonitorKV('Duração do pedido', requestDuration),
+      addonMonitorKV('Etapa atual', r.lastAddonRequestStage || '—'),
+      addonMonitorKV('Idade da etapa', r.lastAddonRequestStageAgeMs ? (Math.round(Number(r.lastAddonRequestStageAgeMs) / 1000) + ' s') : '—'),
+      addonMonitorKV('Pedido em andamento', r.lastAddonRequestInFlight ? 'Sim · ' + Math.round(Number(r.lastAddonRequestAgeMs || 0) / 1000) + ' s' : 'Não'),
       addonMonitorKV('Status informado pelo NexShare', r.lastStatus),
       addonMonitorKV('Erro da tarefa', task && task.error)
     ]));
@@ -4965,7 +4970,9 @@ function DebridHub(body, win) {
       addonMonitorKV('Limpeza automática', r.autoCleanup ? 'Ativada' : 'Desativada'),
       addonMonitorKV('Inatividade configurada', (r.cleanupIdleSeconds || 0) + ' s'),
       addonMonitorKV('Buffer HLS configurado', (r.hlsAheadMiB || 0) + ' MiB'),
-      addonMonitorKV('Conexões ativas', r.activeStreams),
+      addonMonitorKV('Conexões ativas (addon + HLS)', r.activeStreams),
+      addonMonitorKV('Pedidos ativos do addon', r.activeAddonRequests),
+      addonMonitorKV('Processos HLS ativos', r.activeHlsSessions),
       addonMonitorKV('Última requisição HLS', r.lastHlsRequestAt ? new Date(r.lastHlsRequestAt).toLocaleString() : '—'),
       addonMonitorKV('Última resposta concluída', r.lastRequestEndedAt ? new Date(r.lastRequestEndedAt).toLocaleString() : '—')
     ], 'Os valores acima são somente leitura. A gaveta não executa limpeza nem altera torrents.'));
@@ -5611,6 +5618,15 @@ function PlaybackCenter(body, win) {
       reason: 'O último pedido foi ' + (sessionSegmentName || 'um segmento HLS')
         + '. O NexShare ainda não registrou a conclusão da resposta.',
       next: 'Aguarde o resultado HTTP desse segmento; não considere apenas a playlist como reprodução.'
+    };
+    const addonRequestAge = Number(r.lastAddonRequestAgeMs || 0);
+    const addonStageAge = Number(r.lastAddonRequestStageAgeMs || 0);
+    if (r.lastAddonRequestInFlight && addonRequestAge >= 30000) return {
+      level: 'bad', title: 'Pedido do addon preso durante a resolução',
+      reason: 'A solicitação está em andamento há ' + Math.round(addonRequestAge / 1000)
+        + ' s. Última etapa: "' + (r.lastAddonRequestStage || 'não informada') + '", sem avanço há '
+        + Math.round(addonStageAge / 1000) + ' s. Isso permite localizar se travou no torrent, metadados, seleção do arquivo ou inicialização HLS.',
+      next: 'Copie o relatório completo. Não aumente o buffer: o problema está antes da entrega contínua da playlist.'
     };
     return {
       level: 'warn', title: 'Há atividade, mas a reprodução ainda não foi comprovada',

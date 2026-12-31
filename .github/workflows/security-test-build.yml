@@ -32,7 +32,7 @@ jobs:
           $buildPath = Join-Path $env:GITHUB_WORKSPACE 'build.ps1'
           $build = [System.IO.File]::ReadAllText($buildPath)
           $oldId = '$appId = ''com.nexshare'''
-          $newId = '$appId = ''com.nexshare.securitytest'''
+          $newId = '$appId = ''com.nexshare.securitytest.sessionfix'''
           if (-not $build.Contains($oldId)) {
             throw 'Could not locate the normal package ID assignment in build.ps1; refusing to build with the production ID.'
           }
@@ -42,9 +42,9 @@ jobs:
           $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'app/AndroidManifest.xml'
           $manifest = [System.IO.File]::ReadAllText($manifestPath)
           $oldPackage = 'package="com.nexshare"'
-          $newPackage = 'package="com.nexshare.securitytest"'
+          $newPackage = 'package="com.nexshare.securitytest.sessionfix"'
           $oldLabel = 'android:label="NexShare"'
-          $newLabel = 'android:label="NexShare Security Test"'
+          $newLabel = 'android:label="NexShare Session Fix Test"'
           if (-not $manifest.Contains($oldPackage)) {
             throw 'Could not locate the original manifest package ID.'
           }
@@ -55,7 +55,7 @@ jobs:
           $manifest = $manifest.Replace($oldLabel, $newLabel)
           [System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
 
-          Write-Host 'Isolated package ID: com.nexshare.securitytest'
+          Write-Host 'Isolated package ID: com.nexshare.securitytest.sessionfix'
           Write-Host 'The original installed package com.nexshare will not be replaced.'
 
       - name: Install build toolchain and dependencies
@@ -95,8 +95,8 @@ jobs:
           $aapt = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/aapt.exe'
           $apksigner = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/apksigner.bat'
 
-          $normalApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.75.apk'
-          $rootApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-Root-v1.10.75.apk'
+          $normalApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.76.apk'
+          $rootApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-Root-v1.10.76.apk'
           foreach ($apk in @($normalApk, $rootApk)) {
             if (-not (Test-Path $apk)) { throw "Expected APK not found: $apk" }
           }
@@ -104,20 +104,20 @@ jobs:
           $normalInfo = @(& $aapt dump badging $normalApk)
           if ($LASTEXITCODE -ne 0) { throw 'aapt inspection failed for standard-test APK.' }
           $normalInfo | Select-String "package: name=|application-label:"
-          if (-not (@($normalInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest'") }).Count)) {
+          if (-not (@($normalInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest.sessionfix'") }).Count)) {
             throw 'Standard-test APK package ID is not isolated.'
           }
-          if (-not (@($normalInfo | Where-Object { $_.StartsWith("application-label:'NexShare Security Test'") }).Count)) {
+          if (-not (@($normalInfo | Where-Object { $_.StartsWith("application-label:'NexShare Session Fix Test'") }).Count)) {
             throw 'Standard-test APK label is incorrect.'
           }
 
           $rootInfo = @(& $aapt dump badging $rootApk)
           if ($LASTEXITCODE -ne 0) { throw 'aapt inspection failed for Root APK.' }
           $rootInfo | Select-String "package: name=|application-label:"
-          if (-not (@($rootInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.root.mirror'") }).Count)) {
+          if (-not (@($rootInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.root.sessionfix'") }).Count)) {
             throw 'Root APK package ID is not com.nexshare.root.mirror.'
           }
-          if (-not (@($rootInfo | Where-Object { $_.StartsWith("application-label:'NexShare Root Mirror'") }).Count)) {
+          if (-not (@($rootInfo | Where-Object { $_.StartsWith("application-label:'NexShare Root Session Fix'") }).Count)) {
             throw 'Root APK label is incorrect; expected NexShare Root Mirror.'
           }
 
@@ -129,15 +129,15 @@ jobs:
       - name: Upload standard-test APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-v1.10.75-security-test
-          path: dist/NexShare-v1.10.75.apk
+          name: NexShare-v1.10.76-session-fix-test
+          path: dist/NexShare-v1.10.76.apk
           if-no-files-found: error
           retention-days: 7
 
       - name: Upload separate Root APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-Root-Mirror-v1.10.75
-          path: dist/NexShare-Root-v1.10.75.apk
+          name: NexShare-Root-Session-Fix-v1.10.76
+          path: dist/NexShare-Root-v1.10.76.apk
           if-no-files-found: error
           retention-days: 7

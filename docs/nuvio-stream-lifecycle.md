@@ -173,3 +173,13 @@ that its native player decodes and renders the first frame.
   cumulative `addonPlayGstreamerRequests` counter.
 - CI validation covers compilation/package/signature only. Actual HLS segment
   requests and first-frame playback on the physical LG remain required.
+
+
+## v1.10.76 — Reuso de HLS e diagnóstico da etapa bloqueada
+
+- Antes de consultar metadados ou reaplicar prioridades no torrent, o addon procura uma sessão HLS ativa que corresponda ao InfoHash e ao índice do arquivo. Uma repetição do pedido reaproveita o processo FFmpeg existente.
+- A resolução de fontes é serializada porque altera a seleção do torrent e campos compartilhados. Pedidos de playlist e segmentos HLS continuam em sua rota separada e não ficam bloqueados por essa serialização.
+- Uma nova requisição do addon não zera mais o ID da sessão HLS, contadores de pedidos ou a última resposta HLS. O reset global anterior podia apagar a atividade da TV enquanto uma nova tentativa ainda estava resolvendo a fonte.
+- A contagem de bytes de arquivos servidos diretamente passa a ser local à requisição. Segmentos HLS continuam contabilizados na sessão HLS correspondente, sem serem zerados por um novo pedido do manifesto.
+- A API de atividade mostra etapa atual, idade da etapa, pedido em andamento, número de pedidos ativos do addon, processos HLS ativos e a sessão correspondente ao último InfoHash.
+- As mudanças tratam repetição de resolução e telemetria concorrente. Elas não comprovam a decodificação de quadros; o teste físico na LG continua necessário.

@@ -99,6 +99,18 @@ public class WebApi implements HttpServer.Handler {
     private final Map<String, Long> addonProbeTokens = new ConcurrentHashMap<>();
     // Reuse one FFmpeg/HLS process when Nuvio validates a source and the webOS player opens it.
     private final Map<String, String> addonHlsSessionsBySource = new ConcurrentHashMap<>();
+    // Source resolution mutates torrent selection and shared addon diagnostics. Serialize this
+    // control path; HLS segment GETs use /api/hls and remain concurrent.
+    private final Object addonPlaybackResolutionLock = new Object();
+    private final ThreadLocal<Long> addonRequestContext = new ThreadLocal<>();
+    private final ThreadLocal<AtomicLong> addonRequestBytes = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> addonRequestHasHls = new ThreadLocal<>();
+    private final AtomicLong addonRequestSequence = new AtomicLong();
+    private volatile long lastAddonRequestId;
+    private volatile long lastAddonRequestStartedAt;
+    private volatile long lastAddonRequestStageAt;
+    private volatile String lastAddonRequestStage = "Nenhuma requisição em andamento";
+    private volatile boolean lastAddonRequestInFlight;
     private final AtomicLong addonPlayRequests = new AtomicLong();
     private final AtomicLong addonPlayNuvioRequests = new AtomicLong();
     private final AtomicLong addonPlayGstreamerRequests = new AtomicLong();
@@ -1150,12 +1162,12 @@ public class WebApi implements HttpServer.Handler {
             @Override public void write(int value) throws IOException {
                 out.write(value);
                 addonBytesSentTotal.incrementAndGet();
-                long sent = addonBytesSentThisRequest.incrementAndGet();
                 if (hlsSession != null) {
                     hlsSession.addHttpBytes(1);
                     lastAddonStatus = "HLS ativo: enviados " + hlsSession.httpBytesSent()
                         + " bytes de segmentos";
                 } else if (addonUrl) {
+                    long sent = addAddonRequestBytes(1L);
                     lastAddonStatus = "NexShare enviou " + sent + " bytes nesta conexão";
                 }
             }
@@ -1163,12 +1175,12 @@ public class WebApi implements HttpServer.Handler {
                 out.write(buffer, offset, length);
                 if (length <= 0) return;
                 addonBytesSentTotal.addAndGet(length);
-                long sent = addonBytesSentThisRequest.addAndGet(length);
                 if (hlsSession != null) {
                     hlsSession.addHttpBytes(length);
                     lastAddonStatus = "HLS ativo: enviados " + hlsSession.httpBytesSent()
                         + " bytes de segmentos";
                 } else if (addonUrl) {
+                    long sent = addAddonRequestBytes(length);
                     lastAddonStatus = "NexShare enviou " + sent + " bytes nesta conexão";
                 }
             }
@@ -3936,7 +3948,9 @@ public class WebApi implements HttpServer.Handler {
     private void addonActivity(HttpServer.Response res) throws IOException {
         DownloadManager dm = DownloadManager.get(ctx);
         dm.list();
-        LiveHls.Session hls = LiveHls.get(lastAddonHlsSessionId);
+        ActiveAddonHlsMatch activeMatch = findActiveAddonHlsSession(lastAddonHash, -1);
+        LiveHls.Session hls = activeMatch == null ? null : activeMatch.session;
+        if (hls != null) lastAddonHlsSessionId = hls.id;
         DownloadManager.Task activeTask = lastAddonHash.isEmpty() ? null : dm.findByHash(lastAddonHash);
         if (activeTask != null) {
             lastAddonTorrentBytes = activeTask.done;
@@ -3949,6 +3963,18 @@ public class WebApi implements HttpServer.Handler {
             put(out, "version", packageInfo.versionName == null ? "" : packageInfo.versionName);
         } catch (Throwable ignored) { }
         put(out, "activeStreams", activeAddonStreams.get() + LiveHls.activeSessions());
+        put(out, "activeAddonRequests", activeAddonStreams.get());
+        put(out, "activeHlsSessions", LiveHls.activeSessions());
+        put(out, "lastAddonRequestId", lastAddonRequestId);
+        put(out, "lastAddonRequestStartedAt", lastAddonRequestStartedAt);
+        put(out, "lastAddonRequestInFlight", lastAddonRequestInFlight);
+        put(out, "lastAddonRequestStage", lastAddonRequestStage);
+        put(out, "lastAddonRequestStageAt", lastAddonRequestStageAt);
+        long diagNow = System.currentTimeMillis();
+        put(out, "lastAddonRequestAgeMs", lastAddonRequestAt > 0
+            ? Math.max(0L, diagNow - lastAddonRequestAt) : 0L);
+        put(out, "lastAddonRequestStageAgeMs", lastAddonRequestStageAt > 0
+            ? Math.max(0L, diagNow - lastAddonRequestStageAt) : 0L);
         put(out, "probeRequests", addonProbeRequests.get());
         put(out, "lastProbeAt", lastAddonProbeAt);
         put(out, "addonPlayRequests", addonPlayRequests.get());
@@ -3990,20 +4016,20 @@ public class WebApi implements HttpServer.Handler {
         put(out, "lastHlsPlaylistHasHeader", lastHlsPlaylistHasHeader);
         put(out, "lastHlsPlaylistHasExtInf", lastHlsPlaylistHasExtInf);
         put(out, "lastHash", lastAddonHash);
-        put(out, "lastFile", lastAddonFile);
+        put(out, "lastFile", hls != null && hls.source != null ? hls.source.getName() : lastAddonFile);
         put(out, "lastStatus", lastAddonStatus);
         put(out, "lastError", lastAddonError);
         put(out, "taskStatus", hls != null && hls.ref != null
             ? hls.ref.status() : lastAddonTaskStatus);
         put(out, "mediaType", lastAddonMediaType);
-        put(out, "conversion", lastAddonConversion);
+        put(out, "conversion", hls != null || lastAddonConversion);
         put(out, "torrentBytes", activeTask != null ? activeTask.done : lastAddonTorrentBytes);
         put(out, "fileBytes", hls != null && hls.ref != null
             ? hls.ref.downloaded() : lastAddonFileBytes);
         put(out, "contiguousBytes", hls != null && hls.ref != null
             ? hls.ref.contiguous() : lastAddonContiguousBytes);
-        put(out, "sourceLength", lastAddonSourceLength);
-        put(out, "sourceExists", lastAddonSourceExists);
+        put(out, "sourceLength", hls != null && hls.ref != null ? hls.ref.size() : lastAddonSourceLength);
+        put(out, "sourceExists", hls != null && hls.source != null ? hls.source.isFile() : lastAddonSourceExists);
         if (activeTask != null) {
             put(out, "torrentPieceIsolation", activeTask.addonPieceIsolationReady);
             put(out, "torrentPieceWindowFile", activeTask.addonPieceIsolationFile);
@@ -4417,6 +4443,84 @@ public class WebApi implements HttpServer.Handler {
      * /stream redirect was understood by Nuvio's validator but was not proven to be
      * followed by webOS's native HLS pipeline.
      */
+
+    private static final class ActiveAddonHlsMatch {
+        final String sourceKey;
+        final LiveHls.Session session;
+        ActiveAddonHlsMatch(String sourceKey, LiveHls.Session session) {
+            this.sourceKey = sourceKey;
+            this.session = session;
+        }
+    }
+
+    private ActiveAddonHlsMatch findActiveAddonHlsSession(String hash, int wantedIndex) {
+        if (hash == null || hash.isEmpty()) return null;
+        String prefix = hash.toLowerCase(Locale.ROOT) + ":";
+        ActiveAddonHlsMatch best = null;
+        synchronized (addonHlsSessionsBySource) {
+            for (Map.Entry<String, String> entry : addonHlsSessionsBySource.entrySet()) {
+                String sourceKey = entry.getKey();
+                if (!sourceKey.startsWith(prefix)) continue;
+                int fileIndex;
+                try { fileIndex = Integer.parseInt(sourceKey.substring(prefix.length())); }
+                catch (Exception ignored) { continue; }
+                if (wantedIndex >= 0 && fileIndex != wantedIndex) continue;
+                LiveHls.Session candidate = LiveHls.get(entry.getValue());
+                if (candidate == null || !candidate.processAlive() || candidate.ref == null) {
+                    addonHlsSessionsBySource.remove(sourceKey, entry.getValue());
+                    continue;
+                }
+                if (best == null || candidate.lastAccess > best.session.lastAccess) {
+                    best = new ActiveAddonHlsMatch(sourceKey, candidate);
+                }
+            }
+        }
+        return best;
+    }
+
+    private void setAddonRequestStage(String stage) {
+        Long requestId = addonRequestContext.get();
+        if (requestId == null || requestId.longValue() != lastAddonRequestId) return;
+        lastAddonRequestStage = stage == null ? "" : stage;
+        lastAddonRequestStageAt = System.currentTimeMillis();
+    }
+
+    /** Reuses a live FFmpeg/HLS session before querying metadata or changing file priorities. */
+    private boolean reuseActiveAddonHls(HttpServer.Request req, HttpServer.Response res,
+                                        String hash) throws IOException {
+        int wantedIndex = -1;
+        try { wantedIndex = Integer.parseInt(req.param("i")); } catch (Exception ignored) { }
+        ActiveAddonHlsMatch match = findActiveAddonHlsSession(hash, wantedIndex);
+        if (match == null) return false;
+        LiveHls.Session session = match.session;
+        DownloadManager.StreamRef stream = session.ref;
+        if (stream == null || session.source == null) return false;
+
+        setAddonRequestStage("Reutilizando sessão HLS ativa do mesmo torrent");
+        lastAddonHlsSessionId = session.id;
+        lastAddonFile = session.source.getName();
+        lastAddonMediaType = session.source.getName();
+        lastAddonConversion = true;
+        lastAddonTaskStatus = stream.status();
+        lastAddonFileBytes = stream.downloaded();
+        lastAddonContiguousBytes = stream.contiguous();
+        lastAddonSourceExists = session.source.isFile();
+        lastAddonSourceLength = stream.size();
+        lastAddonStatus = "Reutilizando sessão HLS ativa do mesmo torrent";
+        lastAddonError = "";
+        stream.touch();
+        addonRequestHasHls.set(Boolean.TRUE);
+        addonHlsServePlaylist(req, res, session.source, stream, match.sourceKey);
+        return true;
+    }
+
+    private long addAddonRequestBytes(long count) {
+        AtomicLong local = addonRequestBytes.get();
+        long value = local != null ? local.addAndGet(count) : addonBytesSentThisRequest.addAndGet(count);
+        addonBytesSentThisRequest.set(value);
+        return value;
+    }
+
     private void addonPlay(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
         String ua = req.header("user-agent");
         if (ua == null) ua = "";
@@ -4496,67 +4600,100 @@ public class WebApi implements HttpServer.Handler {
      */
     private void addonStreamFile(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
         if (addonSourceProbe(req, res)) return;
-        String hash = req.param("h");
-        lastAddonRequestAt = System.currentTimeMillis();
-        lastAddonHash = hash == null ? "" : hash.toLowerCase(Locale.ROOT);
-        lastAddonFile = "";
-        lastAddonError = "";
-        lastAddonTaskStatus = "";
-        lastAddonMediaType = "";
-        lastAddonConversion = false;
-        lastAddonTorrentBytes = 0;
-        lastAddonFileBytes = 0;
-        lastAddonContiguousBytes = 0;
-        lastAddonSourceLength = 0;
-        lastAddonSourceExists = false;
-        lastAddonHlsSessionId = "";
-        addonBytesSentThisRequest.set(0);
-        hlsPlaylistRequests.set(0);
-        hlsSegmentRequests.set(0);
-        hls503PlaylistResponses.set(0);
-        hls503SegmentResponses.set(0);
-        hlsStartupWaitingPlaylistResponses.set(0);
-        lastHlsRequestAt = 0L;
-        lastHlsResponseStatus = 0;
-        lastHlsStartupWaitMs = 0L;
-        lastHlsResponseReason = "";
-        lastHlsRequest = "";
-        lastHlsUserAgent = "";
-        lastAddonStatus = "Pedido de reproducao recebido do Nuvio";
+
+        final long arrivedAt = System.currentTimeMillis();
+        final long requestId = addonRequestSequence.incrementAndGet();
+        lastAddonRequestId = requestId;
+        lastAddonRequestStartedAt = arrivedAt;
+        lastAddonRequestAt = arrivedAt;
+        lastAddonRequestStageAt = arrivedAt;
+        lastAddonRequestStage = "Pedido recebido; aguardando processamento";
+        lastAddonRequestInFlight = true;
+
         activeAddonStreams.incrementAndGet();
+        String hash = req.param("h");
+        hash = hash == null ? "" : hash.toLowerCase(Locale.ROOT);
         try {
-            addonStreamFileInternal(req, res, key);
-            long sent = addonBytesSentThisRequest.get();
-            if (sent > 0) {
-                lastAddonStatus = "NexShare enviou " + sent + " bytes de video nesta requisicao";
+            addonRequestContext.set(requestId);
+            addonRequestBytes.set(new AtomicLong());
+            addonRequestHasHls.set(Boolean.FALSE);
+
+            String ua = req.header("user-agent");
+            if (ua == null) ua = "";
+            String lowerUa = ua.toLowerCase(Locale.ROOT);
+            addonPlayRequests.incrementAndGet();
+            lastAddonPlayRequestAt = arrivedAt;
+            lastAddonPlayMethod = req.method == null ? "" : req.method;
+            lastAddonPlayUserAgent = ua.length() > 256 ? ua.substring(0, 256) : ua;
+            String range = req.header("range");
+            lastAddonPlayRange = range == null ? "" : range;
+            if (lowerUa.contains("nuvio/")) addonPlayNuvioRequests.incrementAndGet();
+            if (lowerUa.contains("gstreamer")) addonPlayGstreamerRequests.incrementAndGet();
+
+            if (requestId == lastAddonRequestId) {
+                lastAddonHash = hash;
+                lastAddonFile = "";
                 lastAddonError = "";
-            } else {
-                boolean hlsStarted = !lastAddonHlsSessionId.isEmpty()
-                    || lastAddonStatus.startsWith("Sessao HLS iniciada")
-                    || lastAddonStatus.startsWith("Sessão HLS iniciada");
-                if (!hlsStarted && !"Torrent recebido, mas os metadados nao chegaram".equals(lastAddonStatus)) {
-                    lastAddonStatus = "Pedido chegou ao NexShare, mas 0 bytes de video foram enviados";
-                }
-                if (!hlsStarted && lastAddonError.isEmpty()) {
-                    LiveHls.Session hls = LiveHls.get(lastAddonHlsSessionId);
-                    if (hls != null) {
-                        lastAddonError = "HLS: " + hls.state
-                            + (hls.errorTail().isEmpty() ? "" : " — " + hls.errorTail());
-                    } else {
-                        lastAddonError = lastAddonConversion
-                            ? ("FFmpeg: " + LiveRemux.lastState()
-                                + (LiveRemux.lastError().isEmpty() ? "" : " — " + LiveRemux.lastError()))
-                            : "A resposta terminou antes de enviar dados de vídeo";
+                lastAddonTaskStatus = "";
+                lastAddonMediaType = "";
+                lastAddonConversion = false;
+                lastAddonTorrentBytes = 0;
+                lastAddonFileBytes = 0;
+                lastAddonContiguousBytes = 0;
+                lastAddonSourceLength = 0;
+                lastAddonSourceExists = false;
+                addonBytesSentThisRequest.set(0);
+                lastAddonStatus = "Pedido de reprodução recebido do Nuvio";
+            }
+
+            // Fast path: a retry can recover the current playback without waiting behind
+            // torrent resolution if this same torrent/file already has a live HLS process.
+            boolean handled = reuseActiveAddonHls(req, res, hash);
+            if (!handled) {
+                setAddonRequestStage("Aguardando processamento seguro do torrent");
+                synchronized (addonPlaybackResolutionLock) {
+                    // Recheck after acquiring the lock: an earlier request may have created HLS.
+                    handled = reuseActiveAddonHls(req, res, hash);
+                    if (!handled) {
+                        setAddonRequestStage("Resolvendo torrent e arquivo selecionado");
+                        addonStreamFileInternal(req, res, key);
                     }
                 }
             }
+
+            AtomicLong localBytes = addonRequestBytes.get();
+            long sent = localBytes == null ? 0L : localBytes.get();
+            if (requestId == lastAddonRequestId) {
+                addonBytesSentThisRequest.set(sent);
+                boolean hlsStarted = Boolean.TRUE.equals(addonRequestHasHls.get());
+                if (sent > 0) {
+                    lastAddonStatus = "NexShare enviou " + sent + " bytes de vídeo nesta requisição";
+                    lastAddonError = "";
+                } else if (!hlsStarted && lastAddonError.isEmpty()) {
+                    lastAddonStatus = "Pedido chegou ao NexShare, mas 0 bytes de vídeo foram enviados";
+                    lastAddonError = lastAddonConversion
+                        ? ("FFmpeg: " + LiveRemux.lastState()
+                            + (LiveRemux.lastError().isEmpty() ? "" : " — " + LiveRemux.lastError()))
+                        : "A resposta terminou antes de enviar dados de vídeo";
+                }
+            }
         } catch (IOException e) {
-            lastAddonError = e.getMessage() == null ? e.toString() : e.getMessage();
-            lastAddonStatus = "Falha ao entregar o stream";
+            if (requestId == lastAddonRequestId) {
+                lastAddonError = e.getMessage() == null ? e.toString() : e.getMessage();
+                lastAddonStatus = "Falha ao entregar o stream";
+                setAddonRequestStage("Falha: " + lastAddonError);
+            }
             throw e;
         } finally {
             activeAddonStreams.decrementAndGet();
-            lastAddonRequestEndedAt = System.currentTimeMillis();
+            if (requestId == lastAddonRequestId) {
+                lastAddonRequestEndedAt = System.currentTimeMillis();
+                lastAddonRequestInFlight = activeAddonStreams.get() > 0;
+                if (!lastAddonRequestInFlight) setAddonRequestStage("Resposta da requisição concluída");
+            }
+            addonRequestContext.remove();
+            addonRequestBytes.remove();
+            addonRequestHasHls.remove();
         }
     }
 
@@ -4569,14 +4706,17 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
         hash = hash.toLowerCase(Locale.ROOT);
+        setAddonRequestStage("Validando InfoHash e arquivo solicitado");
         int want = -1;
         try { want = Integer.parseInt(req.param("i")); } catch (Exception ignored) { }
 
+        setAddonRequestStage("Localizando tarefa do torrent");
         DownloadManager dm = DownloadManager.get(ctx);
         DownloadManager.Task task = dm.findByHash(hash);
         if (task == null) {
             // Playback-only torrents are isolated and ephemeral. The task is put in
             // metadata-only mode before libtorrent receives the magnet.
+            setAddonRequestStage("Criando tarefa temporária do addon");
             task = dm.addAddonTorrent(addonMagnet(req, hash));
             dm.save();
         } else if ("paused".equals(task.status) && dm.torrentEngine() != null
@@ -4592,6 +4732,7 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
 
+        setAddonRequestStage("Anexando trackers e consultando metadados");
         List<String> requestedTrackers = addonTrackerUrls(req);
         engine.ensureTrackers(task, requestedTrackers);
         if (task.fromAddon && task.selected == null && engine.listFiles(task).isEmpty()) {
@@ -4609,6 +4750,7 @@ public class WebApi implements HttpServer.Handler {
         int timeoutMs = Math.min(7_000, Math.max(5_000, Settings.addonMetadataTimeoutMs(ctx)));
         long deadline = System.currentTimeMillis() + timeoutMs;
         long nextRefresh = 0;
+        setAddonRequestStage("Listando arquivos do torrent");
         List<JSONObject> files = engine.listFiles(task);
         while (files.isEmpty() && System.currentTimeMillis() < deadline) {
             long now = System.currentTimeMillis();
@@ -4626,6 +4768,7 @@ public class WebApi implements HttpServer.Handler {
             files = engine.listFiles(task);
         }
         if (files.isEmpty()) {
+            setAddonRequestStage("Aguardando metadados do swarm");
             dm.list();
             lastAddonTaskStatus = task.status == null ? "" : task.status;
             lastAddonTorrentBytes = task.done;
@@ -4642,6 +4785,7 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
 
+        setAddonRequestStage("Selecionando arquivo de vídeo");
         int index = -1;
         if (want >= 0 && want < files.size()
                 && TorrentEngine.isVideo(files.get(want).optString("path", ""))) {
@@ -4658,6 +4802,7 @@ public class WebApi implements HttpServer.Handler {
         // prioritizeFile(..., confirm=true) selects the one addon file and applies
         // native file/piece priorities atomically. Calling setSelection() here first
         // would run prioritizeFiles() twice and recreate the native part-file state.
+        setAddonRequestStage("Aplicando prioridade ao arquivo selecionado");
         engine.prioritizeFile(task, index, task.fromAddon || task.awaitingSelection);
         dm.resume(task.id);
         dm.save();
@@ -4674,6 +4819,7 @@ public class WebApi implements HttpServer.Handler {
 
         File source = new File(fullPath);
         // Use the exact selected torrent and metainfo index. Do not infer ownership by path.
+        setAddonRequestStage("Criando referência segura ao arquivo torrent");
         DownloadManager.StreamRef stream = dm.streamRef(task, index);
         lastAddonSourceExists = source.isFile();
         lastAddonSourceLength = source.isFile() ? source.length() : 0;
@@ -4695,6 +4841,7 @@ public class WebApi implements HttpServer.Handler {
         boolean convert = addonNeedsConversion(relativePath) && LiveRemux.available(ctx);
         lastAddonConversion = convert;
         if (convert) {
+            setAddonRequestStage("Preparando sessão FFmpeg/HLS");
             lastAddonStatus = "Criando sessão HLS; aguardando peças contíguas do torrent";
             addonHlsServePlaylist(req, res, source, stream, hash + ":" + index);
         } else {
@@ -4727,6 +4874,8 @@ public class WebApi implements HttpServer.Handler {
     private void addonHlsServePlaylist(HttpServer.Request req, HttpServer.Response res,
                                        File source, DownloadManager.StreamRef ref,
                                        String sourceKey) throws IOException {
+        addonRequestHasHls.set(Boolean.TRUE);
+        setAddonRequestStage("Iniciando ou reutilizando processo FFmpeg");
         LiveHls.Session session;
         try {
             synchronized (addonHlsSessionsBySource) {
@@ -4755,6 +4904,7 @@ public class WebApi implements HttpServer.Handler {
         }
 
         lastAddonHlsSessionId = session.id;
+        setAddonRequestStage("Aguardando o primeiro segmento HLS");
         lastAddonFileBytes = ref.downloaded();
         lastAddonContiguousBytes = ref.contiguous();
         lastAddonSourceExists = source.isFile();
@@ -4834,6 +4984,7 @@ public class WebApi implements HttpServer.Handler {
         res.header("Access-Control-Allow-Origin", "*");
         completeHlsRequest(200, "addon_direct_playlist_ready");
         lastAddonStatus = "Playlist HLS entregue diretamente em /play/index.m3u8";
+        setAddonRequestStage("Playlist entregue; aguardando segmentos solicitados pela LG");
 
         if ("HEAD".equalsIgnoreCase(req.method)) {
             res.begin(200, "application/vnd.apple.mpegurl",
