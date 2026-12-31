@@ -123,6 +123,7 @@ public class WebApi implements HttpServer.Handler {
     private volatile String lastHlsResponseReason = "";
     private volatile long lastHlsRequestAt;
     private volatile int lastHlsResponseStatus;
+    private volatile long lastHlsStartupWaitMs;
     private volatile String lastHlsRequest = "";
     private volatile String lastHlsUserAgent = "";
     private volatile String lastHlsRequestPath = "";
@@ -940,10 +941,11 @@ public class WebApi implements HttpServer.Handler {
 
         if ("index.m3u8".equals(name)) {
             String playlist = LiveHls.playlistText(session);
-            // Nuvio Legacy 2.0.8 has a 25 s first-frame watchdog. Torrent metadata
-            // discovery is capped at 7 s before this request, so keep the first
-            // playlist wait below that overall deadline.
-            long startupDeadline = System.currentTimeMillis() + 2_500L;
+            // LG/GStreamer treats a zero-segment EVENT playlist as an invalid source
+            // and does not reload it. Hold the first request until a real, atomically
+            // closed segment exists. Stay below the observed ~15 s player timeout.
+            long startupStartedAt = System.currentTimeMillis();
+            long startupDeadline = startupStartedAt + 13_500L;
             while (playlist == null && session.processAlive()
                     && System.currentTimeMillis() < startupDeadline) {
                 try { Thread.sleep(150L); }
@@ -953,6 +955,7 @@ public class WebApi implements HttpServer.Handler {
                 }
                 playlist = LiveHls.playlistText(session);
             }
+            lastHlsStartupWaitMs = System.currentTimeMillis() - startupStartedAt;
             if (playlist == null) {
                 if (!session.processAlive()) {
                     String detail = session.errorTail();
@@ -961,25 +964,11 @@ public class WebApi implements HttpServer.Handler {
                         + (detail.isEmpty() ? "" : ": " + detail));
                     return;
                 }
-                // Do not turn normal torrent startup latency into an HTTP 503. Nuvio/LG
-                // treats that response as a fatal network error. An EVENT playlist without
-                // ENDLIST is reloadable; the player will fetch it again until the first
-                // verified contiguous bytes let FFmpeg append real segments.
-                String waiting = LiveHls.waitingPlaylist();
-                lastHlsPlaylistBytes = waiting.getBytes(StandardCharsets.UTF_8).length;
-                lastHlsPlaylistSegmentCount = 0;
-                lastHlsPlaylistFirstSegmentUrl = "";
-                lastHlsPlaylistPreview = sanitizeHlsPlaylist(waiting);
-                lastHlsPlaylistHasHeader = waiting.startsWith("#EXTM3U");
-                lastHlsPlaylistHasExtInf = false;
+                res.header("Retry-After", "1");
                 res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
-                res.header("Access-Control-Allow-Origin", "*");
-                completeHlsRequest(200, "startup_waiting_playlist");
-                if ("HEAD".equalsIgnoreCase(req.method)) {
-                    res.begin(200, "application/vnd.apple.mpegurl", lastHlsPlaylistBytes);
-                } else {
-                    res.text(200, "application/vnd.apple.mpegurl", waiting);
-                }
+                completeHlsRequest(503, "playlist_first_segment_timeout");
+                res.error(503, "primeiro segmento HLS não ficou pronto em "
+                    + lastHlsStartupWaitMs + " ms");
                 return;
             }
 
@@ -1015,7 +1004,7 @@ public class WebApi implements HttpServer.Handler {
             lastHlsPlaylistHasExtInf = playlistBody.contains("#EXTINF:");
             res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
             res.header("Access-Control-Allow-Origin", "*");
-            completeHlsRequest(200);
+            completeHlsRequest(200, "startup_playlist_ready");
             if ("HEAD".equalsIgnoreCase(req.method)) {
                 long length = playlistBody.getBytes(StandardCharsets.UTF_8).length;
                 res.begin(200, "application/vnd.apple.mpegurl", length);
@@ -3947,6 +3936,7 @@ public class WebApi implements HttpServer.Handler {
         put(out, "lastHlsRequestAt", lastHlsRequestAt);
         put(out, "lastHlsRequest", lastHlsRequest);
         put(out, "lastHlsResponseStatus", lastHlsResponseStatus);
+        put(out, "lastHlsStartupWaitMs", lastHlsStartupWaitMs);
         put(out, "hls503PlaylistResponses", hls503PlaylistResponses.get());
         put(out, "hls503SegmentResponses", hls503SegmentResponses.get());
         put(out, "hlsStartupWaitingPlaylistResponses", hlsStartupWaitingPlaylistResponses.get());
@@ -4227,6 +4217,7 @@ public class WebApi implements HttpServer.Handler {
         hlsStartupWaitingPlaylistResponses.set(0);
         lastHlsRequestAt = 0L;
         lastHlsResponseStatus = 0;
+        lastHlsStartupWaitMs = 0L;
         lastHlsResponseReason = "";
         lastHlsRequest = "";
         lastHlsUserAgent = "";
