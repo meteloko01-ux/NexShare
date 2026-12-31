@@ -3322,9 +3322,11 @@ function ScreenMirror(body, win) {
     if (!r.width || !r.height) return { x: 0, y: 0 };
     const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
     const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+    const width = Math.max(1, st.screenW || img.naturalWidth);
+    const height = Math.max(1, st.screenH || img.naturalHeight);
     return {
-      x: Math.round(x * Math.max(1, st.screenW || img.naturalWidth) - 1),
-      y: Math.round(y * Math.max(1, st.screenH || img.naturalHeight) - 1)
+      x: Math.max(0, Math.min(width - 1, Math.round(x * width))),
+      y: Math.max(0, Math.min(height - 1, Math.round(y * height)))
     };
   }
 
