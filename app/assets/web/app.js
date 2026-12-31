@@ -4717,6 +4717,20 @@ function DebridHub(body, win) {
       }
     }
 
+    children.push(addonMonitorPanel('PLAYLIST HLS / COMPATIBILIDADE DO PLAYER', [
+      addonMonitorKV('Playlist servida', r.lastHlsResponseStatus === 200 ? 'HTTP 200' : (r.lastHlsResponseStatus || '—')),
+      addonMonitorKV('Content-Type', r.lastHlsPlaylistContentType || '—'),
+      addonMonitorKV('Tamanho da playlist', fmtSize(r.lastHlsPlaylistBytes || 0)),
+      addonMonitorKV('Segmentos listados na playlist', r.lastHlsPlaylistSegmentCount || 0),
+      addonMonitorKV('Cabeçalho #EXTM3U', r.lastHlsPlaylistHasHeader ? 'Presente' : 'Ausente'),
+      addonMonitorKV('Tags #EXTINF', r.lastHlsPlaylistHasExtInf ? 'Presentes' : 'Ausentes'),
+      addonMonitorKV('Primeira URL de segmento', r.lastHlsPlaylistFirstSegmentUrl || '—', true),
+      addonMonitorKV('Caminho solicitado pela TV', r.lastHlsRequestPath || '—', true),
+      addonMonitorKV('Host / protocolo encaminhado', (r.lastHlsRequestHost || '—') + ' / ' + (r.lastHlsRequestForwardedProto || '—')),
+      addonMonitorKV('Range solicitado', r.lastHlsRequestRange || 'Nenhum'),
+      addonMonitorKV('Referer (sem query)', r.lastHlsRequestRefererPath || '—', true)
+    ], r.lastHlsPlaylistPreview || 'A playlist servida ainda não foi capturada.'));
+
     children.push(addonMonitorPanel('FFMPEG / CONVERSÃO / BUFFER HLS', [
       addonMonitorKV('Conversão necessária', r.conversion ? 'Sim' : 'Não / stream direto'),
       addonMonitorKV('Estado do FFmpeg', r.ffmpegState),
