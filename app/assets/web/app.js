@@ -4919,6 +4919,19 @@ function DebridHub(body, win) {
     const latestHlsAt = Number(r.lastHlsRequestAt || 0);
     const latestPlaybackAt = Number(r.lastRequestAt || 0);
     const hlsStatusBelongsToAttempt = latestHlsAt > 0 && (!latestPlaybackAt || latestHlsAt >= latestPlaybackAt);
+    const sessionSegmentAt = Number(r.hlsSessionLastSegmentAt || 0);
+    const sessionSegmentResponseAt = Number(r.hlsSessionLastSegmentResponseAt || 0);
+    const sessionSegmentStatus = Number(r.hlsSessionLastSegmentStatus || 0);
+    const sessionSegmentBytes = Number(r.hlsSessionLastSegmentBytes || 0);
+    const sessionSegmentName = String(r.hlsSessionLastSegmentName || '');
+    const sessionSegmentAge = sessionSegmentAt ? Date.now() - sessionSegmentAt : -1;
+    const sessionPlaylistAt = Number(r.hlsSessionLastPlaylistAt || 0);
+    const playlistIsRecent = sessionPlaylistAt > 0 && Date.now() - sessionPlaylistAt < 15000;
+    const segmentIsRecent = sessionSegmentAge >= 0 && sessionSegmentAge < 12000
+      && sessionSegmentResponseAt >= sessionSegmentAt
+      && Date.now() - sessionSegmentResponseAt < 12000
+      && (sessionSegmentStatus === 200 || sessionSegmentStatus === 206)
+      && sessionSegmentBytes > 0;
     const stages = [
       addonMonitorStage('Pedido', r.lastRequestAt ? 'ok' : 'wait', r.lastRequestAt ? 'Nuvio alcançou o celular' : 'Sem requisição'),
       addonMonitorStage('Metadados', metadataFailed ? 'bad' : task && !task.awaitingSelection ? 'ok' : 'wait',
@@ -4933,10 +4946,14 @@ function DebridHub(body, win) {
       addonMonitorStage('HLS', Number(r.hlsSegments || 0) > 0 ? 'ok'
         : hlsStatusBelongsToAttempt && Number(r.lastHlsResponseStatus || 0) === 503 ? 'warn' : 'wait',
         (r.hlsSegments || 0) + ' segmentos gerados'),
-      addonMonitorStage('TV / LG', Number(r.hlsHttpBytesSent || 0) > 0 ? 'ok'
-        : Number(r.hlsSegmentRequests || 0) > 0 && hlsStatusBelongsToAttempt && Number(r.lastHlsResponseStatus || 0) >= 400 ? 'bad'
-        : 'wait',
-        fmtSize(r.hlsHttpBytesSent || 0) + ' entregues')
+      addonMonitorStage('TV / LG', segmentIsRecent ? 'ok'
+        : Number(r.hlsSessionSegmentRequests || 0) > 0 && sessionSegmentAge >= 12000 ? 'bad'
+        : playlistIsRecent ? 'warn' : 'wait',
+        segmentIsRecent
+          ? (sessionSegmentName || 'Segmento') + ' · ' + fmtSize(sessionSegmentBytes) + ' entregue agora'
+          : sessionSegmentAt > 0
+            ? 'Último ' + (sessionSegmentName || 'segmento') + ' há ' + Math.max(0, Math.round(sessionSegmentAge / 1000)) + ' s · HTTP ' + (sessionSegmentStatus || '—')
+            : playlistIsRecent ? 'Playlist consultada; sem pedido de segmento' : 'Sem segmento recente')
     ];
     fill($('#addonMonitorFlow'), ...stages);
     set('addonMonitorFlowHint', 'Etapa mais recente: ' + (diagnosis.level === 'success' ? 'entrega' : diagnosis.title));
@@ -5380,6 +5397,24 @@ function PlaybackCenter(body, win) {
     const hlsIdle = hlsAt ? Date.now() - hlsAt : -1;
     const sent = Number(r.hlsHttpBytesSent || r.bytesSentTotal || 0);
     const status = Number(r.lastHlsResponseStatus || 0);
+    const sessionPlaylistAt = Number(r.hlsSessionLastPlaylistAt || 0);
+    const sessionPlaylistIdle = sessionPlaylistAt ? Date.now() - sessionPlaylistAt : -1;
+    const sessionSegmentAt = Number(r.hlsSessionLastSegmentAt || 0);
+    const sessionSegmentResponseAt = Number(r.hlsSessionLastSegmentResponseAt || 0);
+    const sessionSegmentCount = Number(r.hlsSessionSegmentRequests || 0);
+    const sessionSegmentStatus = Number(r.hlsSessionLastSegmentStatus || 0);
+    const sessionSegmentBytes = Number(r.hlsSessionLastSegmentBytes || 0);
+    const sessionSegmentName = String(r.hlsSessionLastSegmentName || '');
+    const sessionSegmentIdle = sessionSegmentAt ? Date.now() - sessionSegmentAt : -1;
+    const ahead = Number(r.ffmpegAheadBytes || 0);
+    const aheadLimit = Number(r.ffmpegAheadLimitBytes || 0);
+    const playlistRecentlyPolled = sessionPlaylistAt > 0 && sessionPlaylistIdle < 15000;
+    const segmentRecentlyDelivered = sessionSegmentAt > 0
+      && sessionSegmentIdle >= 0 && sessionSegmentIdle < 12000
+      && sessionSegmentResponseAt >= sessionSegmentAt
+      && Date.now() - sessionSegmentResponseAt < 12000
+      && (sessionSegmentStatus === 200 || sessionSegmentStatus === 206)
+      && sessionSegmentBytes > 0;
     if (!r.lastHash) return {
       level: 'info', title: 'Aguardando uma reprodução',
       reason: 'Ainda não há uma fonte ativa registrada pelo addon.',
@@ -5402,28 +5437,50 @@ function PlaybackCenter(body, win) {
       reason: 'O último recurso respondeu HTTP ' + status + ' (' + (r.lastHlsRequest || 'recurso HLS') + ').',
       next: 'Veja a aba HLS e o histórico para distinguir playlist, token, sessão ou segmento.'
     };
-    if (sent > 0 && hlsIdle >= 15000 && r.hlsProcessAlive
-        && /aguardando a TV consumir HLS/i.test(ff)) return {
-      level: 'bad', title: 'A TV parou de consumir os segmentos HLS',
-      reason: 'O FFmpeg atingiu o limite do buffer e não recebe pedidos HLS novos há ' + Math.round(hlsIdle / 1000)
-        + ' s. Os bytes enviados anteriormente não comprovam que a TV continua reproduzindo.',
-      next: 'A playlist ao vivo deve avançar com novas requisições. Confira o User-Agent e o último número de segmento pedido.'
-    };
-    if (r.hlsProcessAlive && hlsIdle >= 15000 && sent > 0) return {
-      level: 'warn', title: 'Não há pedidos recentes da TV',
-      reason: 'O último pedido HLS foi há ' + Math.round(hlsIdle / 1000)
-        + ' s. A entrega anterior ocorreu, mas não há confirmação de consumo atual.',
-      next: 'Verifique se a TV continua solicitando a playlist e os segmentos, não apenas se o servidor já enviou bytes.'
+    if (r.hlsProcessAlive && sessionSegmentCount > 0 && sessionSegmentIdle >= 12000) {
+      const idleSeconds = Math.round(sessionSegmentIdle / 1000);
+      const bufferNearLimit = aheadLimit > 0 && ahead >= aheadLimit * 0.85;
+      return {
+        level: sessionSegmentIdle >= 30000 ? 'bad' : 'warn',
+        title: bufferNearLimit
+          ? 'A LG parou de pedir segmentos; buffer HLS atingiu o limite'
+          : 'A LG parou de solicitar novos segmentos HLS',
+        reason: 'O último segmento solicitado foi ' + (sessionSegmentName || 'desconhecido')
+          + ', há ' + idleSeconds + ' s; resposta HTTP ' + (sessionSegmentStatus || 'sem resposta')
+          + '. ' + (playlistRecentlyPolled
+            ? 'A TV continuou consultando a playlist, mas não pediu novos segmentos. '
+            : 'Também não há consulta recente da playlist. ')
+          + (bufferNearLimit
+            ? 'O FFmpeg está com ' + fmtSize(ahead) + ' de ' + fmtSize(aheadLimit)
+              + ' à frente e pausou a leitura para não acumular mais cache. '
+            : 'O FFmpeg continua ativo, mas o consumo de segmentos está parado. ')
+          + 'Os bytes antigos enviados não comprovam reprodução atual.',
+        next: 'Não aumente o buffer para tentar corrigir isso. Feche a reprodução na LG, abra a fonte novamente e compare a nova sessão. Se repetir, o próximo foco é a compatibilidade/decodificação HLS do GStreamer.'
+      };
+    }
+    if (r.hlsProcessAlive && sessionSegmentCount === 0 && playlistRecentlyPolled) return {
+      level: 'warn', title: 'A LG consulta a playlist, mas ainda não pediu segmentos',
+      reason: 'O manifesto HLS está sendo entregue, porém a sessão ainda não registra nenhum pedido de arquivo .ts. HTTP 200 da playlist não significa que o vídeo chegou à TV.',
+      next: 'Confira a URL absoluta dos segmentos e o primeiro pedido de mídia na aba HLS / TV.'
     };
     if (r.hlsProcessAlive && /aguardando peças contíguas/i.test(ff)) return {
       level: 'warn', title: 'FFmpeg está esperando dados contínuos',
       reason: ff + '.',
       next: 'Confira a primeira peça e os blocos pendentes na aba Torrent.'
     };
-    if (r.hlsProcessAlive && hlsAt && hlsIdle < 10000 && sent > 0) return {
-      level: 'info', title: 'Pedidos HLS recentes recebidos',
-      reason: 'A TV solicitou segmentos recentemente e o servidor respondeu. Isso confirma tráfego HLS, mas não comprova a decodificação de áudio/vídeo.',
-      next: 'Observe se os pedidos continuam avançando para segmentos de números maiores.'
+    if (r.hlsProcessAlive && segmentRecentlyDelivered) return {
+      level: 'info', title: 'Segmento HLS entregue recentemente',
+      reason: 'A TV solicitou ' + (sessionSegmentName || 'um segmento HLS')
+        + ' e recebeu ' + fmtSize(sessionSegmentBytes) + ' com HTTP ' + sessionSegmentStatus
+        + ' há poucos segundos. Isso confirma entrega recente de mídia, mas ainda não prova que o decodificador exibiu imagem e áudio.',
+      next: 'Observe se o nome do último segmento continua avançando e se a LG mantém imagem e áudio.'
+    };
+    if (r.hlsProcessAlive && sessionSegmentAt > 0 && sessionSegmentIdle < 12000
+        && sessionSegmentResponseAt < sessionSegmentAt) return {
+      level: 'info', title: 'A LG pediu um segmento; resposta ainda pendente',
+      reason: 'O último pedido foi ' + (sessionSegmentName || 'um segmento HLS')
+        + '. O NexShare ainda não registrou a conclusão da resposta.',
+      next: 'Aguarde o resultado HTTP desse segmento; não considere apenas a playlist como reprodução.'
     };
     return {
       level: 'warn', title: 'Há atividade, mas a reprodução ainda não foi comprovada',
@@ -5441,7 +5498,17 @@ function PlaybackCenter(body, win) {
       if (hash) addEvent('Fonte ativa', 'InfoHash: ' + hash, 'info');
     } else {
       if (hash && hash !== previous.hash) addEvent('Nova fonte recebida', 'InfoHash: ' + hash, 'info');
-      if (hlsAt && hlsAt !== previous.hlsAt) addEvent('Novo pedido HLS', String(r.lastHlsRequest || 'Recurso HLS') + ' · HTTP ' + (r.lastHlsResponseStatus || '?'), Number(r.lastHlsResponseStatus || 0) >= 400 ? 'warning' : 'success');
+      if (hlsAt && hlsAt !== previous.hlsAt) {
+        const resource = String(r.lastHlsRequestPath || r.lastHlsRequest || '');
+        const label = String(r.lastHlsRequest || 'Recurso HLS');
+        const code = Number(r.lastHlsResponseStatus || 0);
+        const isSegmentRequest = /seg\\d+\\.ts/i.test(resource + ' ' + label);
+        const isPlaylistRequest = /playlist|index\\.m3u8/i.test(resource + ' ' + label);
+        const eventTitle = isSegmentRequest ? 'A TV pediu um segmento HLS'
+          : isPlaylistRequest ? 'A TV atualizou a playlist HLS' : 'Novo pedido HLS';
+        const eventLevel = code >= 400 ? 'warning' : isSegmentRequest ? 'success' : 'info';
+        addEvent(eventTitle, label + ' · HTTP ' + (code || '?'), eventLevel);
+      }
       if (ff && ff !== previous.ff) addEvent('Estado do FFmpeg alterado', ff, /erro|falha/i.test(ff) ? 'error' : 'info');
       const blocks = Number(pd.firstPieceBlocksFinished || 0);
       if (blocks !== previous.blocks) addEvent('Progresso dos blocos da primeira peça', blocks + ' concluídos · ' + Number(pd.firstPieceBlocksRequested || 0) + ' solicitados', blocks > previous.blocks ? 'success' : 'warning');
@@ -5617,7 +5684,7 @@ function PlaybackCenter(body, win) {
       nav,
       el('div', { class: 'nxplay-body' }, ...content),
       el('div', { style: { padding: '8px 16px', borderTop: '1px solid #263c50', color: '#7892a8', fontSize: '10px' },
-        text: 'Atualização: ' + (snapshot && snapshot.reportAt ? snapshot.reportAt : (snapshot ? 'agora' : 'aguardando')) + ' · O painel não confunde HTTP 200 com reprodução confirmada.' })
+        text: 'Atualização: ' + (snapshot && snapshot.reportAt ? snapshot.reportAt : (snapshot ? 'agora' : 'aguardando')) + ' · Playlist e segmentos são medidos separadamente; somente segmento recente confirma entrega de mídia.' })
     );
   }
   async function copyReport() {

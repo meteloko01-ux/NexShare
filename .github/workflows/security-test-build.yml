@@ -95,8 +95,8 @@ jobs:
           $aapt = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/aapt.exe'
           $apksigner = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/apksigner.bat'
 
-          $normalApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.71.apk'
-          $rootApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-Root-v1.10.71.apk'
+          $normalApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.72.apk'
+          $rootApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-Root-v1.10.72.apk'
           foreach ($apk in @($normalApk, $rootApk)) {
             if (-not (Test-Path $apk)) { throw "Expected APK not found: $apk" }
           }
@@ -129,15 +129,15 @@ jobs:
       - name: Upload standard-test APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-v1.10.71-security-test
-          path: dist/NexShare-v1.10.70.apk
+          name: NexShare-v1.10.72-security-test
+          path: dist/NexShare-v1.10.72.apk
           if-no-files-found: error
           retention-days: 7
 
       - name: Upload separate Root APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-Root-v1.10.71
-          path: dist/NexShare-Root-v1.10.70.apk
+          name: NexShare-Root-v1.10.72
+          path: dist/NexShare-Root-v1.10.72.apk
           if-no-files-found: error
           retention-days: 7
