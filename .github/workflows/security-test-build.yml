@@ -78,6 +78,10 @@ jobs:
             Write-Warning 'No persistent test signing key configured. This artifact uses a one-time key; uninstall the previous security-test package before installing it.'
           }
 
+      - name: Validate web UI JavaScript syntax
+        shell: pwsh
+        run: node --check app/assets/web/app.js
+
       - name: Compile and sign normal test APK
         shell: pwsh
         run: .\build.ps1 -Flavor normal
@@ -85,7 +89,7 @@ jobs:
       - name: Verify APK package identity and signature
         shell: pwsh
         run: |
-          $apk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.67.apk'
+          $apk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.68.apk'
           if (-not (Test-Path $apk)) {
             throw "Expected APK not found: $apk"
           }
@@ -110,7 +114,7 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-v1.10.67-security-test
-          path: dist/NexShare-v1.10.67.apk
+          name: NexShare-v1.10.68-security-test
+          path: dist/NexShare-v1.10.68.apk
           if-no-files-found: error
           retention-days: 7
