@@ -4385,10 +4385,22 @@ function DebridHub(body, win) {
       reason: 'O último recurso HLS respondeu HTTP ' + hlsStatus + '. O pedido não terminou com sucesso.',
       next: 'Use o histórico para localizar se a falha foi na playlist ou em um segmento.'
     };
+    const lastSegmentPath = String(r.lastHlsRequestPath || r.lastHlsRequest || '');
+    const recentSegmentDelivery = hlsRequestAt > 0
+      && Date.now() - hlsRequestAt < 12000
+      && hlsStatus === 200
+      && /seg\\d+\\.ts(?:[?#]|$)/i.test(lastSegmentPath)
+      && Number(r.hlsSegmentRequests || 0) > 0;
+    if (delivered > 0 && segments > 0 && recentSegmentDelivery
+        && r.hlsProcessAlive && !/aguardando a TV consumir HLS/i.test(ffErr)) return {
+      level: 'success', title: 'Segmentos HLS recentes foram entregues',
+      reason: 'O NexShare registrou resposta HTTP 200 para um segmento solicitado há poucos segundos. Isso confirma entrega recente de dados, mas não confirma que a TV esteja decodificando ou exibindo o vídeo.',
+      next: 'Se a TV continuar carregando, o problema ainda pode estar no player/decodificador. Verifique se os pedidos de segmentos continuam avançando.'
+    };
     if (delivered > 0 && segments > 0) return {
-      level: 'success', title: 'Vídeo está sendo entregue à TV',
-      reason: 'O FFmpeg gerou ' + fmtSize(output) + ' e o NexShare entregou ' + fmtSize(delivered) + ' em segmentos HLS. A última etapa observada está respondendo.',
-      next: 'Nenhuma falha atual foi detectada. Continue assistindo; limpe temporários somente depois de sair do player.'
+      level: 'warn', title: 'HLS já entregou dados, mas reprodução atual não está confirmada',
+      reason: 'Há ' + fmtSize(delivered) + ' entregues no histórico e ' + Number(segments) + ' segmentos gerados, porém não existe confirmação recente de pedido bem-sucedido de segmento pela TV.',
+      next: 'Não interprete bytes acumulados como reprodução funcionando. Confira o horário, caminho, User-Agent e status do último pedido HLS.'
     };
     if (pd && !pd.windowStartHave && String(pd.windowStartPriority || '') !== 'TOP_PRIORITY') return {
       level: 'bad', title: 'Prioridade da peça da janela não está no máximo',
@@ -5620,7 +5632,7 @@ function TemporaryStorage(body, win) {
     '.nxstore-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:12px 16px;background:#f0f4f8;border-bottom:1px solid #e1e8ef}',
     '.nxstore-stat{background:#fff;border:1px solid #e0e7ee;border-radius:11px;padding:10px 12px}.nxstore-stat-label{font-size:10px;color:#687e91;font-weight:800;text-transform:uppercase}.nxstore-stat-value{font-size:18px;font-weight:850;margin-top:5px;font-variant-numeric:tabular-nums}.nxstore-stat-hint{font-size:10px;color:#8092a2;margin-top:3px}',
     '.nxstore-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:11px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.nxstore-tools input,.nxstore-tools select{border:1px solid #ccd8e3;border-radius:9px;background:#fff;padding:9px 10px;font-size:12px;color:#21384d}.nxstore-tools input{flex:1;min-width:160px}',
-    '.nxstore-list{flex:1;min-height:0;overflow:auto;padding:11px 13px 18px}.nxstore-row{display:flex;align-items:center;gap:10px;padding:11px 10px;background:#fff;border:1px solid #e1e8ef;border-radius:11px;margin-bottom:7px;min-width:0}.nxstore-row.disabled{background:#f2f5f8;opacity:.75}.nxstore-check{width:18px;height:18px;flex:none}.nxstore-fileicon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#edf3f8;color:#42637d;font-size:17px;flex:none}.nxstore-main{min-width:0;flex:1}.nxstore-name{font-size:12px;font-weight:800;overflow-wrap:anywhere;color:#1a3044}.nxstore-path{font-size:10px;color:#8191a0;overflow-wrap:anywhere;margin-top:3px}.nxstore-reason{font-size:10px;color:#9b6b2a;margin-top:4px;line-height:1.4}.nxstore-size{font-size:11px;font-weight:800;color:#3b5368;white-space:nowrap}',
+    '.nxstore-list{flex:1;min-height:0;overflow:auto;padding:11px 13px 18px}.nxstore-row{display:flex;align-items:center;gap:10px;padding:11px 10px;background:#fff;border:1px solid #e1e8ef;border-radius:11px;margin-bottom:7px;min-width:0}.nxstore-row.disabled{background:#f2f5f8;opacity:.75}.nxstore-check{width:18px;height:18px;flex:none}.nxstore-fileicon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#edf3f8;color:#42637d;font-size:17px;flex:none}.nxstore-main{min-width:0;flex:1}.nxstore-name{font-size:12px;font-weight:800;overflow-wrap:anywhere;color:#1a3044}.nxstore-path{font-size:10px;color:#8191a0;overflow-wrap:anywhere;margin-top:3px}.nxstore-reason{font-size:10px;color:#9b6b2a;margin-top:4px;line-height:1.4}.nxstore-size{font-size:11px;font-weight:800;color:#3b5368;white-space:nowrap}.nxstore-single-delete{padding:7px 9px;font-size:10px;flex:none}',
     '.nxstore-empty{padding:42px 20px;text-align:center;color:#718397;font-size:13px}.nxstore-foot{padding:10px 16px;background:#fff;border-top:1px solid #e3e9f0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.nxstore-footnote{font-size:10px;color:#718398;line-height:1.4}',
     '@media(max-width:700px){.nxstore{height:calc(100vh - 122px);min-height:500px}.nxstore-head{padding:14px}.nxstore-title{font-size:19px}.nxstore-summary{grid-template-columns:repeat(2,minmax(0,1fr));padding:9px}.nxstore-tools{padding:9px}.nxstore-list{padding:8px}.nxstore-size{font-size:10px}}'
   ].join('\n');
@@ -5663,7 +5675,13 @@ function TemporaryStorage(body, win) {
           el('div', { class: 'nxstore-path', text: x.category + ' · ' + x.location }),
           !x.deletable ? el('div', { class: 'nxstore-reason', text: x.reason || 'Arquivo em uso' }) : null
         ),
-        el('div', { class: 'nxstore-size', text: fmtSize(x.size || 0) })
+        el('div', { class: 'nxstore-size', text: fmtSize(x.size || 0) }),
+        x.deletable ? el('button', {
+          class: 'nxstore-btn danger nxstore-single-delete',
+          disabled: busy,
+          title: 'Excluir somente este arquivo',
+          onclick: () => deleteOne(x)
+        }, 'Excluir') : null
       );
     }) : [el('div', { class: 'nxstore-empty', text: items.length ? 'Nenhum arquivo corresponde a esse filtro.' : 'Nenhum arquivo temporário encontrado. O armazenamento de reprodução está limpo.' })];
 
@@ -5718,6 +5736,23 @@ function TemporaryStorage(body, win) {
     } catch (e) {
       root.replaceChildren(el('div', { class: 'nxstore-empty', text: 'Falha ao listar temporários: ' + e.message }));
     }
+  }
+  async function deleteOne(item) {
+    if (!item || !item.deletable || busy) return;
+    const extra = String(item.category || '').toLowerCase().includes('torrent')
+      ? ' A sessão temporária do torrent será encerrada; outros arquivos dela permanecerão no armazenamento.'
+      : '';
+    if (!confirm('Excluir somente este arquivo?\\n' + item.name + ' · ' + fmtSize(item.size || 0) + extra)) return;
+    busy = true; render();
+    try {
+      const r = await api('storage/temp/delete', null, { method: 'POST', body: JSON.stringify({ ids: [item.id] }) });
+      selected.delete(item.id);
+      toast((r.deleted || 0) + ' arquivo excluído · ' + fmtSize(r.freedBytes || 0) + ' liberados');
+      if (r.blocked) toast('O arquivo foi preservado porque ainda está em uso.', 5000);
+      await load();
+    } catch (e) {
+      toast('Falha ao excluir: ' + e.message, 6000);
+    } finally { busy = false; render(); }
   }
   async function deleteSelected() {
     const ids = [...selected];
