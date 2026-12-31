@@ -4390,6 +4390,12 @@ function DebridHub(body, win) {
       reason: 'A peça #' + pd.windowStart + ' ainda não está completa, mas o libtorrent informa prioridade ' + pd.windowStartPriority + ' em vez de TOP_PRIORITY. A janela exibida pelo NexShare não está refletida na prioridade nativa esperada.',
       next: 'Copie o relatório completo. Ele inclui primeira peça, peça da janela, prioridades reais e disponibilidade dos peers.'
     };
+    if (pd && !pd.firstPieceHave && contiguous === 0
+        && Number(pd.pieceIsolationResetCount || 0) >= 2) return {
+      level: 'bad', title: 'A janela de prioridade está sendo reinicializada repetidamente',
+      reason: 'O próprio NexShare detectou ' + Number(pd.pieceIsolationResetCount || 0) + ' reinicializações inesperadas da janela isolada. Isso pode interromper e reabrir pedidos de blocos antes de a primeira peça terminar.',
+      next: 'A correção 1.10.59 usa uma peça sentinela interna ao arquivo, evitando confundir a última peça compartilhada com o próximo arquivo.'
+    };
     if (pd && !pd.firstPieceHave && String(pd.firstPiecePriority || '') !== 'TOP_PRIORITY') return {
       level: 'bad', title: 'Primeira peça não recebeu prioridade máxima',
       reason: 'A peça inicial #' + pd.firstPiece + ' ainda falta e a prioridade nativa é ' + pd.firstPiecePriority + ', não TOP_PRIORITY. Isso aponta para problema na aplicação da prioridade, não apenas para falta de seeders.',
@@ -4653,6 +4659,10 @@ function DebridHub(body, win) {
     if (task && task.streaming) {
       children.push(addonMonitorPanel('PEÇAS NATIVAS / PRIORIDADE REAL', [
         addonMonitorKV('Isolamento', task.pieceIsolationReady ? 'Ativo' : 'Pendente'),
+        addonMonitorKV('Reinicializações inesperadas da janela', pd && pd.pieceIsolationResetCount || 0),
+        addonMonitorKV('Peça sentinela interna', pd && pd.pieceIsolationSentinelPiece >= 0 ? '#' + pd.pieceIsolationSentinelPiece : 'Não aplicável'),
+        addonMonitorKV('Prioridade da sentinela', pd && pd.pieceIsolationSentinelPriority || '—'),
+        addonMonitorKV('Última reinicialização', pd && pd.pieceIsolationLastResetAt ? new Date(pd.pieceIsolationLastResetAt).toLocaleTimeString() : 'Nenhuma'),
         addonMonitorKV('Estratégia de prioridade', pd && pd.priorityStrategy || 'Não informada'),
         addonMonitorKV('Arquivo isolado', task.pieceWindowFile),
         addonMonitorKV('Janela', task.pieceWindowStart + '–' + task.pieceWindowEnd),
