@@ -97,6 +97,15 @@ public class WebApi implements HttpServer.Handler {
     private final AtomicLong addonProbeRequests = new AtomicLong();
     /** One-use preflight tokens minted by /play, so only Nuvio's resolver probe is synthetic. */
     private final Map<String, Long> addonProbeTokens = new ConcurrentHashMap<>();
+    // Reuse one FFmpeg/HLS process when Nuvio validates a source and the webOS player opens it.
+    private final Map<String, String> addonHlsSessionsBySource = new ConcurrentHashMap<>();
+    private final AtomicLong addonPlayRequests = new AtomicLong();
+    private final AtomicLong addonPlayNuvioRequests = new AtomicLong();
+    private final AtomicLong addonPlayGstreamerRequests = new AtomicLong();
+    private volatile long lastAddonPlayRequestAt;
+    private volatile String lastAddonPlayMethod = "";
+    private volatile String lastAddonPlayUserAgent = "";
+    private volatile String lastAddonPlayRange = "";
     private volatile long lastAddonProbeAt;
     private volatile long lastAddonRequestAt;
     private volatile long lastAddonRequestEndedAt;
@@ -3725,8 +3734,9 @@ public class WebApi implements HttpServer.Handler {
                         // to their libmpv fallback even when the phone could serve MP4.
                         merged.put("notWebReady", false);
                         o.put("behaviorHints", merged);
-                        // Always go through /play: it mints a one-use token so Nuvio's
-                        // Range: bytes=0-63 source check cannot start a real torrent session.
+                        // Keep an HLS-shaped original source URL. /play/index.m3u8
+                        // now enters the stream handler directly, avoiding an extensionless
+                        // /stream hop between webOS and the final HLS playlist.
                         StringBuilder u = new StringBuilder(base).append("/addon/").append(key).append("/play/index.m3u8?h=").append(hash);
                         int fidx = st.optInt("fileIdx", -1);
                         if (fidx >= 0) u.append("&i=").append(fidx);
@@ -3923,6 +3933,13 @@ public class WebApi implements HttpServer.Handler {
         put(out, "activeStreams", activeAddonStreams.get() + LiveHls.activeSessions());
         put(out, "probeRequests", addonProbeRequests.get());
         put(out, "lastProbeAt", lastAddonProbeAt);
+        put(out, "addonPlayRequests", addonPlayRequests.get());
+        put(out, "addonPlayNuvioRequests", addonPlayNuvioRequests.get());
+        put(out, "addonPlayGstreamerRequests", addonPlayGstreamerRequests.get());
+        put(out, "lastAddonPlayRequestAt", lastAddonPlayRequestAt);
+        put(out, "lastAddonPlayMethod", lastAddonPlayMethod);
+        put(out, "lastAddonPlayUserAgent", lastAddonPlayUserAgent);
+        put(out, "lastAddonPlayRange", lastAddonPlayRange);
         put(out, "bytesSentTotal", addonBytesSentTotal.get());
         put(out, "autoCleanup", Settings.addonAutoCleanupEnabled(ctx));
         put(out, "cleanupIdleSeconds", Settings.addonCleanupIdleSeconds(ctx));
@@ -4103,41 +4120,26 @@ public class WebApi implements HttpServer.Handler {
     }
 
     /**
-     * Returns the player a stable URL immediately.  Waiting for torrent metadata here used to
-     * make Nuvio receive a 503 after seven seconds and report a playback error before the
-     * player had even opened the stream.  The real wait now happens in /addon/&lt;key&gt;/stream,
-     * while the player already has an HTTP connection open.
+     * Enter the stream handler through the original .m3u8 path. The old intermediate
+     * /stream redirect was understood by Nuvio's validator but was not proven to be
+     * followed by webOS's native HLS pipeline.
      */
     private void addonPlay(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
-        String hash = req.param("h");
-        if (hash == null || hash.length() < 20) {
-            res.error(400, "hash invalido");
-            return;
-        }
-        hash = hash.toLowerCase(Locale.ROOT);
-        int want = -1;
-        try {
-            want = Integer.parseInt(req.param("i"));
-        } catch (Exception ignored) { }
-        String probeToken = newAddonProbeToken();
-        // Keep the original addon URL HLS-shaped (/play/index.m3u8) so Nuvio
-        // passes an HLS source to webOS. This intermediate resolver hop stays
-        // extensionless: Nuvio 2.0.8 probes the resolved URL before opening it,
-        // and treating this hop itself as a playlist would consume the one-use
-        // probe during its validation pass. The real stream request redirects
-        // to /api/hls/index.m3u8 after the probe has been consumed.
-        StringBuilder u = new StringBuilder(addonBase(req))
-            .append("/addon/").append(key).append("/stream?h=").append(hash)
-            .append("&probe=").append(probeToken);
-        if (want >= 0) u.append("&i=").append(want);
-        for (String raw : req.params("tr")) {
-            if (raw != null && !raw.trim().isEmpty()) {
-                u.append("&tr=").append(encodeQuery(raw));
-            }
-        }
-        res.header("Location", u.toString());
-        res.header("Access-Control-Allow-Origin", "*");
-        res.begin(302, null, 0);
+        String ua = req.header("user-agent");
+        if (ua == null) ua = "";
+        String lowerUa = ua.toLowerCase(Locale.ROOT);
+        addonPlayRequests.incrementAndGet();
+        lastAddonPlayRequestAt = System.currentTimeMillis();
+        lastAddonPlayMethod = req.method == null ? "" : req.method;
+        lastAddonPlayUserAgent = ua.length() > 256 ? ua.substring(0, 256) : ua;
+        String range = req.header("range");
+        lastAddonPlayRange = range == null ? "" : range;
+        if (lowerUa.contains("nuvio/")) addonPlayNuvioRequests.incrementAndGet();
+        if (lowerUa.contains("gstreamer")) addonPlayGstreamerRequests.incrementAndGet();
+
+        // The first and only redirect is now /play/index.m3u8 -> /api/hls/index.m3u8.
+        // /stream remains available for old saved links.
+        addonStreamFile(req, res, key);
     }
 
     /** Nuvio 2.0.8 probes candidates with GET Range: bytes=0-63 (or HEAD on some clients). */
@@ -4401,7 +4403,7 @@ public class WebApi implements HttpServer.Handler {
         lastAddonConversion = convert;
         if (convert) {
             lastAddonStatus = "Criando sessão HLS; aguardando peças contíguas do torrent";
-            addonHlsRedirect(req, res, source, stream);
+            addonHlsRedirect(req, res, source, stream, hash + ":" + index);
         } else {
             long fileDeadline = System.currentTimeMillis() + 15_000L;
             while (!source.isFile() && System.currentTimeMillis() < fileDeadline) {
@@ -4424,12 +4426,30 @@ public class WebApi implements HttpServer.Handler {
         }
     }
 
-    /** Creates a durable HLS session and immediately redirects to its stable playlist URL. */
+    /** Reuses one HLS process per torrent file, then redirects to its stable playlist URL. */
     private void addonHlsRedirect(HttpServer.Request req, HttpServer.Response res,
-                                  File source, DownloadManager.StreamRef ref) throws IOException {
+                                  File source, DownloadManager.StreamRef ref,
+                                  String sourceKey) throws IOException {
         LiveHls.Session session;
         try {
-            session = LiveHls.startAsync(ctx, source, ref);
+            synchronized (addonHlsSessionsBySource) {
+                String existingId = addonHlsSessionsBySource.get(sourceKey);
+                session = LiveHls.get(existingId);
+                if (session == null || !session.processAlive()) {
+                    session = LiveHls.startAsync(ctx, source, ref);
+                    addonHlsSessionsBySource.put(sourceKey, session.id);
+                }
+                if (addonHlsSessionsBySource.size() > 128) {
+                    for (Map.Entry<String, String> entry : addonHlsSessionsBySource.entrySet()) {
+                        if (entry.getKey().equals(sourceKey)) continue;
+                        LiveHls.Session old = LiveHls.get(entry.getValue());
+                        if (old == null || !old.processAlive()) {
+                            addonHlsSessionsBySource.remove(entry.getKey(), entry.getValue());
+                        }
+                        if (addonHlsSessionsBySource.size() <= 128) break;
+                    }
+                }
+            }
         } catch (Throwable e) {
             lastAddonStatus = "Falha ao iniciar HLS";
             lastAddonError = e.getMessage() == null ? e.toString() : e.getMessage();
