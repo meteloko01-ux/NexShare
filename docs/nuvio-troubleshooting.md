@@ -113,3 +113,10 @@ The sentinel now uses the first piece just beyond the active window, but only wh
 When FFmpeg has generated segments and the playlist endpoint returns HTTP 200, but the TV has not requested any segment, the failure is after playlist delivery and before segment delivery. The server now rewrites each segment URI to an absolute URL using the incoming Host and the forwarded protocol (falling back to the direct HTTP/HTTPS connection scheme). This avoids requiring an embedded client to resolve a root-relative URI.
 
 The monitor now includes the sanitized served playlist preview (the `token` value is redacted), playlist byte length, segment URI count, first segment URL, and client request path/Host/protocol/Range. If `hlsPlaylistSegmentCount` is positive while `hlsSegmentRequests` remains zero, compare the first absolute URL and preview with the TV request host. If segment requests appear but return 401/400/404/410/503, follow the server response path instead.
+
+
+## v1.10.61: extension-bearing HLS URLs for webOS
+
+LG's webOS media-option guidance says that the native player automatically selects HLS when the media URL contains the `.m3u8` suffix (with a supported HLS MIME type). Previously NexShare exposed the playlist at `/api/hls?session=...&file=index.m3u8`; the URL path itself ended at `/api/hls`, so the `.m3u8` existed only in a query parameter. That may prevent the TV's native transport selection even though an HTTP request returns playlist content.
+
+The addon now redirects to `/api/hls/index.m3u8?...` and emits segment URIs as absolute URLs ending in `.ts`. WebApi normalizes `/api/hls/index.m3u8` and `/api/hls/segNNNNNN.ts` into the existing authenticated handler; the old query-based route remains accepted for compatibility. The report includes the actual served playlist, with token values redacted.
