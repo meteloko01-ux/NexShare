@@ -161,3 +161,16 @@ This targets the URL handed to uMS, not just the final HTTP playlist. Validation
 ### 1.10.65 route detail
 
 The source URL returned in `addonStreams` ends in `/play/index.m3u8`. Nuvio's `video_tocar` therefore sees the HLS suffix on the ORIGINAL URL. `/play/index.m3u8` redirects to the existing extensionless `/stream` route, where the one-use `probe` token still protects Nuvio's source-validation GET. The real playback GET consumes the already-used token, starts the torrent/HLS session and redirects to `/api/hls/index.m3u8`. Keeping only the original URL HLS-shaped avoids having Nuvio's `playlistVazia` validation treat the intermediate probe endpoint as the final playlist.
+
+
+## v1.10.66: remove the extensionless handoff hop and identify the actual player request
+
+The 1.10.65 capture confirmed that FFmpeg was producing HLS output (22.7 MB and 13 generated segments) and that Nuvio's own User-Agent fetched a valid 200 playlist, but no segment request followed. The report therefore did not prove that webOS/GStreamer ever opened the source URL.
+
+The addon manifest still returns `/play/index.m3u8`, but this route now enters the normal stream handler directly. The old intermediate `/stream` redirect is removed from the new playback path; the response goes from the original HLS-shaped URL to `/api/hls/index.m3u8` in one redirect. The legacy `/stream` route remains for saved links.
+
+Nuvio source validation and the native player may request the same source separately. The HLS session is now reused by InfoHash + selected file index while its FFmpeg process is alive, preventing a second validation/player request from spawning a duplicate FFmpeg process for the same torrent file.
+
+The activity report now counts requests to the original `/play/index.m3u8` path by User-Agent (`addonPlayNuvioRequests` and `addonPlayGstreamerRequests`) and records the last method, User-Agent and Range. This separates Nuvio source validation from the request made by the LG native pipeline.
+
+This is a targeted handoff correction, not confirmed playback. The physical LG test must still show a GStreamer request followed by one or more `.ts` segment requests and nonzero HLS bytes delivered.
