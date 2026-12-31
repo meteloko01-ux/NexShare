@@ -3738,6 +3738,10 @@ public class WebApi implements HttpServer.Handler {
                         // now enters the stream handler directly, avoiding an extensionless
                         // /stream hop between webOS and the final HLS playlist.
                         StringBuilder u = new StringBuilder(base).append("/addon/").append(key).append("/play/index.m3u8?h=").append(hash);
+                        // Nuvio Legacy 2.0.8 probes HLS sources with GET Range: bytes=0-63.
+                        // The one-use token answers that probe without starting a torrent; the
+                        // next request to this same .m3u8 URL serves the real playlist.
+                        u.append("&probe=").append(encodeQuery(newAddonProbeToken()));
                         int fidx = st.optInt("fileIdx", -1);
                         if (fidx >= 0) u.append("&i=").append(fidx);
                         // Torrentio resolves peers through these trackers; without them the phone
@@ -4403,7 +4407,7 @@ public class WebApi implements HttpServer.Handler {
         lastAddonConversion = convert;
         if (convert) {
             lastAddonStatus = "Criando sessão HLS; aguardando peças contíguas do torrent";
-            addonHlsRedirect(req, res, source, stream, hash + ":" + index);
+            addonHlsServePlaylist(req, res, source, stream, hash + ":" + index);
         } else {
             long fileDeadline = System.currentTimeMillis() + 15_000L;
             while (!source.isFile() && System.currentTimeMillis() < fileDeadline) {
@@ -4427,9 +4431,13 @@ public class WebApi implements HttpServer.Handler {
     }
 
     /** Reuses one HLS process per torrent file, then redirects to its stable playlist URL. */
-    private void addonHlsRedirect(HttpServer.Request req, HttpServer.Response res,
-                                  File source, DownloadManager.StreamRef ref,
-                                  String sourceKey) throws IOException {
+    /**
+     * Serves the HLS manifest directly from the original /play/index.m3u8 URL.
+     * The LG media pipeline must not depend on following an addon-to-API 302.
+     */
+    private void addonHlsServePlaylist(HttpServer.Request req, HttpServer.Response res,
+                                       File source, DownloadManager.StreamRef ref,
+                                       String sourceKey) throws IOException {
         LiveHls.Session session;
         try {
             synchronized (addonHlsSessionsBySource) {
@@ -4456,19 +4464,94 @@ public class WebApi implements HttpServer.Handler {
             res.error(503, "HLS indisponível: " + lastAddonError);
             return;
         }
+
         lastAddonHlsSessionId = session.id;
         lastAddonFileBytes = ref.downloaded();
         lastAddonContiguousBytes = ref.contiguous();
         lastAddonSourceExists = source.isFile();
         lastAddonSourceLength = source.isFile() ? source.length() : 0;
-        String token = getOrCreateStreamToken();
-        String playlist = "/api/hls/index.m3u8?session=" + encodeQuery(session.id)
-            + "&token=" + encodeQuery(token) + "&addon=1";
-        lastAddonStatus = "Sessão HLS iniciada; aguardando primeiro segmento";
+        lastAddonStatus = "Sessão HLS iniciada; preparando playlist direta";
         lastAddonError = "";
-        res.header("Location", playlist);
+
+        // Record the request against the original .m3u8 route. This User-Agent is
+        // the client actually reading the manifest (not a historical play counter).
+        beginHlsRequest(req, "index.m3u8");
+        session.touch();
+        ref.touch();
+
+        long startupStartedAt = System.currentTimeMillis();
+        long startupDeadline = startupStartedAt + 13_500L;
+        String playlist = LiveHls.playlistText(session);
+        while (playlist == null && session.processAlive()
+                && System.currentTimeMillis() < startupDeadline) {
+            try { Thread.sleep(150L); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            playlist = LiveHls.playlistText(session);
+        }
+        lastHlsStartupWaitMs = System.currentTimeMillis() - startupStartedAt;
+        if (playlist == null) {
+            if (!session.processAlive()) {
+                String detail = session.errorTail();
+                completeHlsRequest(502, "ffmpeg_exited_before_first_segment");
+                res.error(502, "FFmpeg encerrou antes do primeiro segmento"
+                    + (detail.isEmpty() ? "" : ": " + detail));
+            } else {
+                res.header("Retry-After", "1");
+                res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+                completeHlsRequest(503, "playlist_first_segment_timeout");
+                res.error(503, "primeiro segmento HLS não ficou pronto em "
+                    + lastHlsStartupWaitMs + " ms");
+            }
+            return;
+        }
+
+        String token = getOrCreateStreamToken();
+        String origin = hlsAbsoluteOrigin(req);
+        StringBuilder body = new StringBuilder(playlist.length() + 512);
+        int segmentUris = 0;
+        String firstSegmentUrl = "";
+        for (String line : playlist.split("\\n", -1)) {
+            String trimmed = line.trim();
+            if (isHlsSegmentName(trimmed)) {
+                StringBuilder segmentUrl = new StringBuilder(origin)
+                    .append("/api/hls/").append(trimmed)
+                    .append("?session=").append(encodeQuery(session.id))
+                    .append("&token=").append(encodeQuery(token))
+                    .append("&addon=1");
+                String absoluteUrl = segmentUrl.toString();
+                if (firstSegmentUrl.isEmpty()) firstSegmentUrl = absoluteUrl;
+                body.append(absoluteUrl);
+                segmentUris++;
+            } else {
+                body.append(line);
+            }
+            body.append('\\n');
+        }
+
+        String playlistBody = body.toString();
+        lastHlsPlaylistBytes = playlistBody.getBytes(StandardCharsets.UTF_8).length;
+        lastHlsPlaylistSegmentCount = segmentUris;
+        lastHlsPlaylistFirstSegmentUrl = sanitizeHlsPlaylist(firstSegmentUrl);
+        lastHlsPlaylistPreview = sanitizeHlsPlaylist(playlistBody);
+        lastHlsPlaylistContentType = "application/vnd.apple.mpegurl";
+        lastHlsPlaylistHasHeader = playlistBody.startsWith("#EXTM3U");
+        lastHlsPlaylistHasExtInf = playlistBody.contains("#EXTINF:");
         res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
-        res.begin(302, "text/plain", 0);
+        res.header("Access-Control-Allow-Origin", "*");
+        completeHlsRequest(200, "addon_direct_playlist_ready");
+        lastAddonStatus = "Playlist HLS entregue diretamente em /play/index.m3u8";
+
+        if ("HEAD".equalsIgnoreCase(req.method)) {
+            res.begin(200, "application/vnd.apple.mpegurl",
+                playlistBody.getBytes(StandardCharsets.UTF_8).length);
+        } else {
+            // Deliberately answer 200 here rather than redirecting to /api/hls.
+            // Segment URLs remain absolute and continue through the authenticated handler.
+            res.text(200, "application/vnd.apple.mpegurl", playlistBody);
+        }
     }
 
     /** Containers for which Nuvio needs the phone-side remux/HLS pipeline. */
