@@ -403,16 +403,9 @@ public class ServerService extends Service {
 
     private javax.net.ssl.SSLContext createSslContext() {
         try {
-            java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
-            try (java.io.InputStream in = getAssets().open("keystore.p12")) {
-                ks.load(in, "nexshare".toCharArray());
-            }
-            javax.net.ssl.KeyManagerFactory kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
-            kmf.init(ks, "nexshare".toCharArray());
-            javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLS");
-            sc.init(kmf.getKeyManagers(), null, null);
-            return sc;
-        } catch (Throwable ignored) {
+            return TlsIdentity.createSslContext(this);
+        } catch (Throwable error) {
+            android.util.Log.e("NexShare", "Local HTTPS identity could not be loaded", error);
             return null;
         }
     }

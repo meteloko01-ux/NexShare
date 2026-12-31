@@ -1,5 +1,6 @@
 /* NexShare web desktop: DSM-style UI for browsing and sharing the phone's files. */
 'use strict';
+// v1.10.68: report only recent HLS segment delivery as success; expose per-file temp deletion.
 
 // ---------------------------------------------------------------- helpers
 
@@ -341,6 +342,11 @@ function notify(text) {
 
 // ---------------------------------------------------------------- window manager
 
+function syncMobileAppMode() {
+  const visible = [...WM.wins.values()].some(w => !w.minimized);
+  document.body.classList.toggle('app-open', visible);
+}
+
 const WM = {
   wins: new Map(),
   z: 100,
@@ -350,6 +356,7 @@ const WM = {
     if (w) { w.restore(); return w; }
     w = new Win(app);
     this.wins.set(app.id, w);
+    syncMobileAppMode();
     Taskbar.render();
     return w;
   },
@@ -394,11 +401,13 @@ class Win {
     this.el.classList.add('hidden');
     this.minimized = true;
     if (WM.active === this) WM.active = null;
+    syncMobileAppMode();
     Taskbar.render();
   }
   restore() {
     this.el.classList.remove('hidden');
     this.minimized = false;
+    syncMobileAppMode();
     this.focus();
   }
   toggleMax() {
@@ -420,6 +429,7 @@ class Win {
     this.el.remove();
     WM.wins.delete(this.app.id);
     if (WM.active === this) WM.active = null;
+    syncMobileAppMode();
     Taskbar.render();
   }
   drag() {
@@ -480,6 +490,8 @@ function openApp(id, arg) {
 const DESKTOP = [
   { app: 'filestation' },
   { app: 'torrents' },
+  { app: 'playback' },
+  { app: 'storage' },
   { app: 'torrentplayer' },
   { app: 'download' },
   { app: 'debrid' },
@@ -3141,7 +3153,7 @@ function Terminal(body, win) {
       if (!s.root) {
         out.append(el('div', { class: 'notice', text: s.flavor !== 'root'
           ? 'Terminal is only available on NexShare Root edition'
-          : 'Root access not granted — open NexShare on your phone and tap "Request root permission" (requires Magisk/SuperSU)' }));
+          : 'Root access not granted — open NexShare on your phone and approve the request in KernelSU, Magisk, APatch or SuperSU' }));
         input.disabled = true;
         return;
       }
@@ -3159,87 +3171,206 @@ function Terminal(body, win) {
 // ---------------------------------------------------------------- Screen mirror (root)
 
 function ScreenMirror(body, win) {
-  const img = el('img', { alt: 'Phone screen', draggable: false });
-  const stage = el('div', { class: 'scr-stage' }, el('div', { class: 'scr-msg', text: 'Connecting…' }));
+  const img = el('img', { alt: 'Live phone screen', draggable: false });
+  img.decoding = 'async';
+  img.draggable = false;
+  const stage = el('div', { class: 'scr-stage' }, el('div', { class: 'scr-msg', text: 'Connecting to phone…' }));
   const fps = el('span', { class: 'fps', text: '' });
-  const liveBtn = el('button', { class: 'btn', onclick: () => toggle() }, icon('play'), el('span', { text: 'Start Live' }));
-  const shotBtn = el('button', { class: 'btn', onclick: () => grab() }, icon('refresh'), el('span', { class: 'hide-sm', text: 'Capture' }));
-  const saveBtn = el('button', { class: 'btn', onclick: () => save() }, icon('download'), el('span', { class: 'hide-sm', text: 'Save' }));
-  const rateSel = el('select', { onchange: () => { st.interval = +rateSel.value; if (st.live) { stop(); start(); } }, style: { height: '30px', borderRadius: '7px', background: '#1b2330', color: '#d6dee8', border: '1px solid #2a3440' } },
-    ...[[700, 'Normal ~1.4 fps'], [400, 'Fast ~2.5 fps'], [1500, 'Battery Saver'], [250, 'Max Smooth (high battery)']].map(([v, l]) => el('option', { value: v, text: l })));
-  const tapChk = el('label', { style: { color: '#c4cfda', fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' } },
-    el('input', { type: 'checkbox', checked: true, onchange: e => st.control = e.target.checked }), 'Remote Control (Tap/Swipe)');
-  const bar = el('div', { class: 'scr-bar' }, liveBtn, shotBtn, rateSel, tapChk, el('span', { class: 'grow' }), fps, saveBtn);
-  const key = (label, code) => el('button', { title: label, onclick: () => sendKey(code) }, label === 'Back' ? icon('back') : label === 'Home' ? el('span', { text: '⬤', style: { fontSize: '12px' } }) : label === 'Recents' ? icon('max') : el('span', { text: label }));
-  const nav = el('div', { class: 'scr-nav' }, key('Back', 4), key('Home', 3), key('Recents', 187),
+  const state = el('span', { class: 'scr-state', text: 'Connecting…' });
+  const liveBtn = el('button', { class: 'btn primary', onclick: () => toggle() }, icon('pause'), el('span', { text: 'Stop Live' }));
+  const shotBtn = el('button', { class: 'btn', onclick: () => grab() }, icon('refresh'), el('span', { text: 'Capture now' }));
+  const saveBtn = el('button', { class: 'btn', onclick: () => save() }, icon('download'), el('span', { text: 'Save frame' }));
+  const presets = [
+    { id: 'smooth', label: 'Smooth · 1280 px', width: 1280, quality: 72, interval: 90 },
+    { id: 'balanced', label: 'Balanced · 1440 px', width: 1440, quality: 78, interval: 160 },
+    { id: 'sharp', label: 'High detail · 1920 px', width: 1920, quality: 84, interval: 260 },
+    { id: 'eco', label: 'Data saver · 720 px', width: 720, quality: 62, interval: 420 }
+  ];
+  const presetSel = el('select', {
+    class: 'scr-select',
+    onchange: () => {
+      const preset = presets.find(x => x.id === presetSel.value) || presets[0];
+      st.width = preset.width; st.quality = preset.quality; st.interval = preset.interval;
+      if (st.live) { stop(); start(); } else grab();
+    }
+  }, ...presets.map(p => el('option', { value: p.id, text: p.label })));
+  presetSel.value = 'smooth';
+  const tapChk = el('label', { class: 'scr-control-toggle' },
+    el('input', { type: 'checkbox', checked: true, onchange: e => st.control = e.target.checked }),
+    'Touch control'
+  );
+  const bar = el('div', { class: 'scr-bar' },
+    liveBtn, shotBtn, presetSel, tapChk,
+    el('span', { class: 'grow' }), state, fps, saveBtn
+  );
+  const key = (label, code) => el('button', { title: label, onclick: () => sendKey(code) },
+    label === 'Back' ? icon('back')
+      : label === 'Home' ? el('span', { text: '●', style: { fontSize: '12px' } })
+      : label === 'Recents' ? icon('max')
+      : el('span', { text: label })
+  );
+  const nav = el('div', { class: 'scr-nav' },
+    key('Back', 4), key('Home', 3), key('Recents', 187),
     el('button', { title: 'Power', onclick: () => sendKey(26) }, el('span', { text: '⏻' })),
-    el('button', { title: 'Volume +', onclick: () => sendKey(24) }, el('span', { text: '🔊' })),
-    el('button', { title: 'Volume −', onclick: () => sendKey(25) }, el('span', { text: '🔈' })));
+    el('button', { title: 'Volume up', onclick: () => sendKey(24) }, el('span', { text: '＋' })),
+    el('button', { title: 'Volume down', onclick: () => sendKey(25) }, el('span', { text: '−' }))
+  );
   body.append(el('div', { class: 'scr' }, bar, stage, nav));
 
-  const st = { live: false, interval: 700, control: true, busy: false, lastShot: null, natW: 0, natH: 0, lastT: 0, timer: null };
+  const st = {
+    live: false, interval: 90, width: 1280, quality: 72, control: true,
+    busy: false, lastShot: null, screenW: 0, screenH: 0, lastT: 0,
+    timer: null, controller: null, failures: 0, destroyed: false
+  };
 
   async function grab() {
-    if (st.busy) return;
+    if (st.busy || st.destroyed) return false;
     st.busy = true;
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    st.controller = controller;
     try {
-      const r = await fetch('/api/root/screen?t=' + Date.now(), { credentials: 'same-origin' });
+      const url = '/api/root/screen?format=jpeg&w=' + st.width + '&q=' + st.quality + '&t=' + Date.now();
+      const r = await fetch(url, {
+        credentials: 'same-origin', cache: 'no-store', signal: controller.signal
+      });
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
-        if (r.status === 401) { Auth.show(); stop(); return; }
-        throw new Error(j.error || r.status);
+        if (r.status === 401) { Auth.show(); stop(); return false; }
+        throw new Error(j.error || ('HTTP ' + r.status));
       }
       const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      if (st.lastShot) URL.revokeObjectURL(st.lastShot);
-      st.lastShot = url;
+      if (!blob.size) throw new Error('Empty screen frame');
+
+      const nativeW = Number(r.headers.get('X-Screen-Width') || 0);
+      const nativeH = Number(r.headers.get('X-Screen-Height') || 0);
+      if (nativeW > 0) st.screenW = nativeW;
+      if (nativeH > 0) st.screenH = nativeH;
+
+      const nextUrl = URL.createObjectURL(blob);
+      const previousUrl = st.lastShot;
       if (!img.parentElement) stage.replaceChildren(img);
-      img.src = url;
+      st.lastShot = nextUrl;
+      img.onload = () => {
+        if (previousUrl && previousUrl !== st.lastShot) URL.revokeObjectURL(previousUrl);
+        if (!st.screenW) st.screenW = img.naturalWidth;
+        if (!st.screenH) st.screenH = img.naturalHeight;
+      };
+      img.onerror = () => {
+        if (previousUrl) URL.revokeObjectURL(previousUrl);
+        state.textContent = 'Frame decode failed';
+      };
+      img.src = nextUrl;
+
       const now = performance.now();
-      if (st.lastT) fps.textContent = (1000 / (now - st.lastT)).toFixed(1) + ' fps';
+      const requestMs = Math.round(now - startedAt);
+      const captureMs = Number(r.headers.get('X-Screen-Capture-Ms') || 0);
+      const encodeMs = Number(r.headers.get('X-Screen-Encode-Ms') || 0);
+      const frameKb = Math.max(1, Math.round(blob.size / 1024));
+      if (st.lastT) {
+        const measuredFps = 1000 / Math.max(1, now - st.lastT);
+        fps.textContent = measuredFps.toFixed(1) + ' fps';
+      }
       st.lastT = now;
+      st.failures = 0;
+      state.textContent = (st.screenW || img.naturalWidth) + '×' + (st.screenH || img.naturalHeight)
+        + ' · ' + frameKb + ' KB · ' + requestMs + ' ms';
+      fps.title = 'Capture ' + captureMs + ' ms · JPEG ' + encodeMs + ' ms';
+      return true;
     } catch (e) {
-      if (!st.live) stage.replaceChildren(el('div', { class: 'scr-msg', text: 'Capture failed: ' + e.message }));
+      if (e.name === 'AbortError') return false;
+      st.failures = Math.min(6, st.failures + 1);
+      state.textContent = st.live ? 'Reconnecting… ' + e.message : 'Capture failed: ' + e.message;
+      if (!img.parentElement) stage.replaceChildren(el('div', { class: 'scr-msg', text: state.textContent }));
+      return false;
+    } finally {
+      st.busy = false;
+      if (st.controller === controller) st.controller = null;
     }
-    st.busy = false;
   }
+
   function start() {
+    if (st.destroyed || st.live) return;
     st.live = true;
-    liveBtn.replaceChildren(icon('pause'), el('span', { text: 'Stop' }));
-    const loop = async () => { if (!st.live) return; await grab(); if (st.live) st.timer = setTimeout(loop, st.interval); };
+    liveBtn.replaceChildren(icon('pause'), el('span', { text: 'Stop Live' }));
+    liveBtn.classList.add('primary');
+    const loop = async () => {
+      if (!st.live || st.destroyed) return;
+      await grab();
+      if (!st.live || st.destroyed) return;
+      const retryDelay = st.failures ? Math.min(2000, 250 * Math.pow(2, st.failures - 1)) : st.interval;
+      st.timer = setTimeout(loop, retryDelay);
+    };
     loop();
   }
+
   function stop() {
     st.live = false;
     clearTimeout(st.timer);
+    st.timer = null;
+    if (st.controller) st.controller.abort();
     liveBtn.replaceChildren(icon('play'), el('span', { text: 'Start Live' }));
+    liveBtn.classList.remove('primary');
     fps.textContent = '';
+    if (state.textContent.startsWith('Reconnecting…')) state.textContent = 'Live paused';
   }
+
   function toggle() { st.live ? stop() : start(); }
 
-  img.addEventListener('load', () => { st.natW = img.naturalWidth; st.natH = img.naturalHeight; });
   function mapCoord(ev) {
     const r = img.getBoundingClientRect();
-    return { x: Math.round((ev.clientX - r.left) / r.width * st.natW), y: Math.round((ev.clientY - r.top) / r.height * st.natH) };
+    if (!r.width || !r.height) return { x: 0, y: 0 };
+    const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+    const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+    const width = Math.max(1, st.screenW || img.naturalWidth);
+    const height = Math.max(1, st.screenH || img.naturalHeight);
+    return {
+      x: Math.max(0, Math.min(width - 1, Math.round(x * width))),
+      y: Math.max(0, Math.min(height - 1, Math.round(y * height)))
+    };
   }
+
   let down = null;
-  img.addEventListener('pointerdown', e => { if (st.control) { down = { ...mapCoord(e), t: Date.now() }; e.preventDefault(); } });
-  img.addEventListener('pointerup', async e => {
-    if (!st.control || !down) return;
-    const up = mapCoord(e);
-    const dist = Math.hypot(up.x - down.x, up.y - down.y);
-    try {
-      if (dist < 12 && Date.now() - down.t < 400) await sendInput({ type: 'tap', x: up.x, y: up.y });
-      else await sendInput({ type: 'swipe', x1: down.x, y1: down.y, x2: up.x, y2: up.y, ms: Math.min(800, Date.now() - down.t) });
-      setTimeout(grab, 120);
-    } catch (err) { toast(err.message); }
-    down = null;
+  img.addEventListener('pointerdown', e => {
+    if (!st.control || !st.screenW || !st.screenH) return;
+    down = { ...mapCoord(e), t: Date.now(), pointerId: e.pointerId };
+    try { img.setPointerCapture(e.pointerId); } catch (_) { }
+    e.preventDefault();
   });
-  async function sendInput(b) { await api('root/input', null, { method: 'POST', body: JSON.stringify(b) }); }
-  async function sendKey(code) { try { await sendInput({ type: 'key', key: String(code) }); setTimeout(grab, 150); } catch (e) { toast(e.message); } }
+  img.addEventListener('pointerup', async e => {
+    if (!st.control || !down || down.pointerId !== e.pointerId) return;
+    const up = mapCoord(e);
+    const duration = Date.now() - down.t;
+    const dist = Math.hypot(up.x - down.x, up.y - down.y);
+    const startPoint = down;
+    down = null;
+    try {
+      if (dist < 14 && duration < 500) {
+        await sendInput({ type: 'tap', x: up.x, y: up.y });
+      } else {
+        await sendInput({
+          type: 'swipe', x1: startPoint.x, y1: startPoint.y,
+          x2: up.x, y2: up.y, ms: Math.max(80, Math.min(1200, duration))
+        });
+      }
+      if (!st.live) setTimeout(() => grab(), 70);
+    } catch (err) { toast(err.message); }
+    try { img.releasePointerCapture(e.pointerId); } catch (_) { }
+  });
+  img.addEventListener('pointercancel', () => { down = null; });
+
+  async function sendInput(b) {
+    await api('root/input', null, { method: 'POST', body: JSON.stringify(b) });
+  }
+  async function sendKey(code) {
+    try {
+      await sendInput({ type: 'key', key: String(code) });
+      if (!st.live) setTimeout(() => grab(), 70);
+    } catch (e) { toast(e.message); }
+  }
   async function save() {
     if (!st.lastShot) return;
-    const a = el('a', { href: st.lastShot, download: 'screen-' + Date.now() + '.png' });
+    const a = el('a', { href: st.lastShot, download: 'nexshare-screen-' + Date.now() + '.jpg' });
     document.body.append(a); a.click(); a.remove();
   }
 
@@ -3247,17 +3378,28 @@ function ScreenMirror(body, win) {
     try {
       const s = await api('root/status');
       if (!s.root) {
+        stop();
         stage.replaceChildren(el('div', { class: 'scr-msg', text: s.flavor !== 'root'
-          ? 'Screen mirroring is only available on NexShare Root edition' : 'Root access required — grant root permission in the mobile app first' }));
-        [liveBtn, shotBtn, saveBtn].forEach(b => b.disabled = true);
+          ? 'Screen mirroring is only available on NexShare Root edition'
+          : 'Root access required — approve NexShare Root in KernelSU on the phone first' }));
+        [liveBtn, shotBtn, saveBtn, presetSel].forEach(b => b.disabled = true);
         return;
       }
-      await grab();
       start();
-    } catch (e) { stage.replaceChildren(el('div', { class: 'scr-msg', text: e.message })); }
+    } catch (e) {
+      stop();
+      stage.replaceChildren(el('div', { class: 'scr-msg', text: e.message }));
+    }
   })();
 
-  return { destroy() { stop(); if (st.lastShot) URL.revokeObjectURL(st.lastShot); } };
+  return {
+    destroy() {
+      st.destroyed = true;
+      stop();
+      if (st.lastShot) URL.revokeObjectURL(st.lastShot);
+      st.lastShot = null;
+    }
+  };
 }
 
 // ---------------------------------------------------------------- Package Center
@@ -3813,9 +3955,24 @@ function DebridHub(body, win) {
   );
 
   // ---------- setup tab ----------
-  const apiBase = () => (State.tunnelUrl || location.origin) + '/rest/1.0/';
+  const apiBase = () => (State.tunnelUrl || lanBase()) + '/rest/1.0/';
   const apiKey = () => State.apiKey || '';
-  const lanBase = () => location.origin;
+  const isLoopbackOrigin = () => {
+    const h = (location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  };
+  // If the dashboard itself was opened through localhost on the phone, never
+  // copy that origin into Nuvio: on the TV, 127.0.0.1 would point back to the TV.
+  // Use the phone's actual LAN address reported by /api/system instead.
+  const lanBase = () => {
+    if (!isLoopbackOrigin()) return location.origin;
+    const s = Stats.last || {};
+    const ip = (s.ip || '').trim();
+    if (ip && ip !== '127.0.0.1' && ip !== '::1') return `http://${ip}:${s.port || 8080}`;
+    const lan = (s.urls || []).find(u => u && u.kind === 'lan' && u.url);
+    if (lan) return String(lan.url).replace(/\/+$/, '');
+    return `http://nexshare.local:${s.port || 8080}`;
+  };
 
   const code = (text) => el('div', { class: 'mono', style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '8px 10px', fontSize: '12px', wordBreak: 'break-all' } },
     el('span', { style: { flex: 1 }, text }),
@@ -3863,9 +4020,13 @@ function DebridHub(body, win) {
     (() => {
       const manifest = lanBase() + '/addon/' + apiKey() + '/manifest.json';
       const manifestTunnel = State.tunnelUrl ? State.tunnelUrl + '/addon/' + apiKey() + '/manifest.json' : '';
+      const loopbackNotice = isLoopbackOrigin()
+        ? el('div', { class: 'notice', style: { margin: '8px 0' }, text: 'O painel foi aberto por localhost. O NexShare usa automaticamente o IP LAN real do Redmi neste link; não use 127.0.0.1 na TV, pois esse endereço aponta para a própria TV.' })
+        : null;
       const testOut = el('div', { class: 'dim', style: { fontSize: '12px', marginTop: '6px' } });
       return el('div', { style: { fontSize: '13px', lineHeight: 1.7 } },
-        el('p', { style: { margin: '0 0 8px' }, text: 'Este addon faz o Nuvio (e o Stremio) usar o celular como debrid: ele consulta o Torrentio, e o torrent só entra no celular buscando metadados quando você toca no stream. O arquivo escolhido começa a baixar e toca na hora.' }),
+        el('p', { style: { margin: '0 0 8px' }, text: 'Este addon faz o Nuvio (e o Stremio) usar o celular como debrid: ele consulta somente o scraper configurado, e o torrent só entra no celular quando você toca no stream. O arquivo escolhido começa a baixar e toca na hora.' }),
+        loopbackNotice,
         code(manifest),
         manifestTunnel ? el('div', { style: { marginTop: '6px' } }, code(manifestTunnel)) : el('div', null),
         el('ol', { style: { margin: '8px 0 0', paddingLeft: '20px' } },
@@ -3878,17 +4039,17 @@ function DebridHub(body, win) {
             onclick: async (e) => {
               const b = e.currentTarget;
               b.disabled = true;
-              testOut.textContent = 'Testando o Torrentio a partir do celular…';
+              testOut.textContent = 'Testando o scraper configurado a partir do celular…';
               try {
                 const r = await api('addon/test', { id: 'tt0111161' });
-                if (r.ok) testOut.textContent = `✓ Torrentio respondeu ${r.streams} resultado(s) em ${r.ms} ms`;
+                if (r.ok) testOut.textContent = `✓ Scraper respondeu ${r.streams} resultado(s) em ${r.ms} ms`;
                 else testOut.textContent = `✗ Falha (${r.ms} ms): ${r.error}`;
               } catch (err) {
                 testOut.textContent = '✗ ' + err.message;
               } finally { b.disabled = false; }
             }
           }, 'Testar addon'),
-          el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'o teste consulta o Torrentio pelo celular' })),
+          el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'o teste consulta o scraper configurado pelo celular' })),
         testOut,
         el('p', { class: 'dim', style: { margin: '8px 0 0', fontSize: '12px' }, text: 'Fora de casa, use a URL pública (liga o Acesso Remoto primeiro). Se o celular tiver o app do PC com "Mandar pro PC automaticamente" ligado, os torrents vindos do addon ficam de fora, para o arquivo não sair do celular no meio do filme.' }));
     })(),
@@ -3898,23 +4059,31 @@ function DebridHub(body, win) {
       code(`net use Z: ${(State.tunnelUrl || lanBase())}/dav/ /user:nexshare <SEU_PIN>`))
   );
 
+  // Nuvio diagnostic state is local to this browser session, with a compact event history.
+  let addonMonitorSnapshot = null;
+  let addonMonitorPrevious = null;
+  let addonMonitorEvents = Array.isArray(store.get('addonDiagHistory', []))
+    ? store.get('addonDiagHistory', []).filter(e => e && e.at && e.title).slice(-100) : [];
+  let addonMonitorAutoRefresh = true;
+  let addonMonitorLastPollError = '';
+
   // ---------- addon settings tab ----------
   const addonCard = el('div', { class: 'card', style: { display: 'none' } },
     el('h3', { style: { marginTop: 0 }, text: '⚙️ Configurar Addon Nuvio / Stremio' }),
-    el('div', { class: 'notice', style: { margin: '0 0 14px' }, text: 'Configure como o addon busca streams no Torrentio. As mudanças valem para novos filmes/séries — o cache expira automaticamente.' }),
+    el('div', { class: 'notice', style: { margin: '0 0 14px' }, text: 'Configure o addon compatível com Stremio que fornecerá os streams. O NexShare consultará somente esse endereço, sem fallback para outros provedores.' }),
     el('h4', { style: { margin: '10px 0 6px' }, text: 'URL do Scraper' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
       el('input', {
         id: 'addonScraperUrl',
         type: 'text',
-        placeholder: 'https://torrentio.strem.fun',
+        placeholder: 'https://seu-addon/manifest.json',
         value: '',
         style: { flex: 1, minWidth: '220px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontFamily: 'monospace' }
       }),
       el('button', { class: 'btn primary', onclick: () => saveAddonSetting('scraperUrl') }, icon('download'), ' Salvar'),
       el('button', { class: 'btn', onclick: () => resetAddonSetting('scraperUrl') }, 'Padrão')
     ),
-    el('p', { class: 'dim', style: { fontSize: '12px', marginTop: '4px' }, text: 'O addon consulta esta URL para buscar streams. O padrão é o Torrentio oficial. Você pode apontar para um fork ou proxy próprio.' }),
+    el('p', { class: 'dim', style: { fontSize: '12px', marginTop: '4px' }, text: 'Informe a URL do manifesto do addon Stremio (por exemplo, seu CineBiel). O NexShare remove /manifest.json e consulta a rota /stream correspondente.' }),
     el('h4', { style: { margin: '14px 0 6px' }, text: 'Cache de Resultados (minutos)' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
       el('input', {
@@ -3926,7 +4095,7 @@ function DebridHub(body, win) {
         style: { width: '100px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1' }
       }),
       el('button', { class: 'btn primary', onclick: () => saveAddonSetting('cacheMinutes') }, icon('download'), ' Salvar'),
-      el('span', { class: 'dim', style: { fontSize: '12px' }, text: '0 = sem cache. O cache evita chamadas repetidas ao Torrentio para o mesmo filme/série.' })
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: '0 = sem cache. O cache evita chamadas repetidas ao scraper configurado para o mesmo filme/série.' })
     ),
     el('h4', { style: { margin: '14px 0 6px' }, text: 'Máximo de Streams por Resultado' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
@@ -3946,21 +4115,44 @@ function DebridHub(body, win) {
         id: 'addonMetadataTimeout',
         type: 'number',
         min: 5000,
-        max: 120000,
+        max: 7000,
         step: 1000,
         value: 7000,
         style: { width: '120px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1' }
       }),
       el('button', { class: 'btn primary', onclick: () => saveAddonSetting('metadataTimeout') }, icon('download'), ' Salvar'),
-      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Tempo máximo para buscar metadados do torrent antes de permitir escolher o arquivo.' })
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'No fluxo do Nuvio 2.0.8, o limite efetivo é de 7 segundos para não estourar o tempo de resposta do player.' })
     ),
+    el('hr', { style: { margin: '16px 0' } }),
+    el('h4', { style: { margin: '0 0 6px' }, text: 'Limpeza automática e buffer de reprodução' }),
+    el('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', margin: '8px 0', cursor: 'pointer' } },
+      el('input', { id: 'addonAutoCleanup', type: 'checkbox', checked: true, style: { width: '16px', height: '16px', margin: 0, flex: 'none' } }),
+      el('span', { text: 'Apagar automaticamente os torrents temporários do addon quando a TV parar de fazer pedidos' })),
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Considerar reprodução encerrada após:' }),
+      el('select', { id: 'addonCleanupIdleSeconds', value: 60, style: { padding: '7px 9px', border: '1px solid #cbd5e1', borderRadius: '6px' } },
+        ...[[15,'15 segundos'],[30,'30 segundos'],[60,'1 minuto'],[120,'2 minutos'],[300,'5 minutos']].map(([v,l]) => el('option', { value: v, text: l }))),
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Uma pausa maior que esse tempo também será tratada como encerramento.' })),
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Buffer HLS à frente da TV:' }),
+      el('select', { id: 'addonHlsAheadMiB', value: 128, style: { padding: '7px 9px', border: '1px solid #cbd5e1', borderRadius: '6px' } },
+        ...[[64,'64 MiB'],[96,'96 MiB'],[128,'128 MiB'],[192,'192 MiB'],[256,'256 MiB']].map(([v,l]) => el('option', { value: v, text: l }))),
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Maior buffer pode suavizar o começo, usando mais espaço temporário em disco.' })),
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
+      el('button', { class: 'btn primary', onclick: () => saveAddonSetting('cleanup') }, icon('download'), ' Salvar limpeza e buffer'),
+      el('button', { class: 'btn danger', onclick: cleanupAddonNow }, icon('trash'), ' Apagar temporários do addon agora')),
+    el('p', { class: 'dim', style: { fontSize: '12px', margin: '4px 0 0' }, text: 'O Nuvio 2.0.8 não informa ao addon um evento confiável de “100% assistido”. A limpeza usa a ausência de pedidos HLS da TV como sinal. O botão manual remove apenas torrents temporários do addon Nuvio; downloads normais e arquivos pessoais não são tocados.' }),
     el('hr', { style: { margin: '16px 0' } }),
     el('h4', { style: { margin: '0 0 6px' }, text: 'Saúde do Addon' }),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
       el('button', { class: 'btn', onclick: checkAddonHealth }, icon('info'), ' Verificar saúde'),
       el('button', { class: 'btn', onclick: clearAddonCache }, icon('trash'), ' Limpar cache')
     ),
-    el('div', { id: 'addonHealthOut', class: 'mono', style: { fontSize: '12px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px', minHeight: '60px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-2)' } }, 'Clique em "Verificar saúde" para testar a conexão com o scraper.')
+    el('div', { id: 'addonHealthOut', class: 'mono', style: { fontSize: '12px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px', minHeight: '60px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-2)' } }, 'Clique em "Verificar saúde" para testar a conexão com o scraper.'),
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '14px' } },
+      el('button', { class: 'btn primary', onclick: () => openApp('playback') }, 'Abrir central de reprodução'),
+      el('button', { class: 'btn', onclick: () => openApp('storage') }, 'Gerenciar arquivos temporários')
+    )
   );
 
   // Load current addon settings
@@ -3977,6 +4169,7 @@ function DebridHub(body, win) {
     streamCard.style.display = t === 'stream' ? 'block' : 'none';
     guideCard.style.display = t === 'guide' ? 'block' : 'none';
     addonCard.style.display = t === 'addon' ? 'block' : 'none';
+    if (t === 'addon') refreshAddonActivity();
   }
 
   async function loadAddonSettings() {
@@ -3985,7 +4178,10 @@ function DebridHub(body, win) {
       if (r.scraper) $('#addonScraperUrl').value = r.scraper;
       if (r.cacheMinutes != null) $('#addonCacheMinutes').value = r.cacheMinutes;
       if (r.maxStreams != null) $('#addonMaxStreams').value = r.maxStreams;
-      if (r.metadataTimeoutMs != null) $('#addonMetadataTimeout').value = r.metadataTimeoutMs;
+      if (r.metadataTimeoutMs != null) $('#addonMetadataTimeout').value = Math.min(7000, Math.max(5000, Number(r.metadataTimeoutMs) || 7000));
+      if ($('#addonAutoCleanup')) $('#addonAutoCleanup').checked = r.autoCleanup !== false;
+      if (r.cleanupIdleSeconds != null) $('#addonCleanupIdleSeconds').value = String(r.cleanupIdleSeconds);
+      if (r.hlsAheadMiB != null) $('#addonHlsAheadMiB').value = String(r.hlsAheadMiB);
     } catch { /* ignore */ }
   }
 
@@ -3995,7 +4191,12 @@ function DebridHub(body, win) {
       if (which === 'scraperUrl') body.scraperUrl = $('#addonScraperUrl').value.trim();
       else if (which === 'cacheMinutes') body.cacheMinutes = parseInt($('#addonCacheMinutes').value) || 0;
       else if (which === 'maxStreams') body.maxStreams = parseInt($('#addonMaxStreams').value) || 30;
-      else if (which === 'metadataTimeout') body.metadataTimeoutMs = parseInt($('#addonMetadataTimeout').value) || 7000;
+      else if (which === 'metadataTimeout') body.metadataTimeoutMs = Math.min(7000, Math.max(5000, parseInt($('#addonMetadataTimeout').value, 10) || 7000));
+      else if (which === 'cleanup') {
+        body.autoCleanup = !!$('#addonAutoCleanup').checked;
+        body.cleanupIdleSeconds = parseInt($('#addonCleanupIdleSeconds').value) || 60;
+        body.hlsAheadMiB = parseInt($('#addonHlsAheadMiB').value) || 128;
+      }
       await api('addon/settings', null, { method: 'POST', body: JSON.stringify(body) });
       toast('Configuração salva');
       loadAddonSettings();
@@ -4026,6 +4227,8 @@ function DebridHub(body, win) {
         `Cache: ${r.cacheMinutes || 0} min\n` +
         `Max streams: ${r.maxStreams || 30}\n` +
         `Timeout: ${r.metadataTimeoutMs || 7000} ms\n` +
+        `Limpeza automática: ${r.autoCleanup ? 'ativada' : 'desativada'} · ${r.cleanupIdleSeconds || 60} s\n` +
+        `Buffer HLS: ${r.hlsAheadMiB || 128} MiB\n` +
         `Manifest: ${r.manifestPath || '?'}`;
     } catch (e) {
       out.style.color = '#b91c1c';
@@ -4038,8 +4241,894 @@ function DebridHub(body, win) {
       await api('addon/clear-cache', null, { method: 'POST' });
       toast('Cache limpo');
       checkAddonHealth();
+      refreshAddonActivity();
     } catch (e) { toast('Falha: ' + e.message); }
   }
+
+  async function cleanupAddonNow() {
+    if (!confirm('Apagar agora todos os torrents temporários criados pelo addon Nuvio? Qualquer reprodução do addon que estiver ativa será interrompida. Downloads normais e arquivos pessoais serão preservados.')) return;
+    try {
+      const r = await api('addon/cleanup', null, { method: 'POST' });
+      toast((r.removed || 0) + ' sessão(ões) temporária(s) removida(s)');
+      refreshAddonActivity();
+    } catch (e) { toast('Falha na limpeza: ' + e.message); }
+  }
+
+  function buildAddonMonitor() {
+    const css = [
+      '.nxm-root{position:relative;overflow:hidden;border:0;border-radius:0;background:radial-gradient(circle at 90% 0%,#183653 0,transparent 35%),linear-gradient(145deg,#0b1421,#101e2c 62%,#0b1725);color:#e8f1fa;height:100%;min-height:0;display:flex;flex-direction:column;box-shadow:none}',
+      '.nxm-root *{box-sizing:border-box}',
+      '@supports(height:100dvh){.nxm-root{height:100%;min-height:0}}',
+      '.nxm-main{padding:16px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}',
+      '.nxm-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}',
+      '.nxm-eyebrow{font-size:10px;letter-spacing:1.6px;font-weight:800;color:#7fa9ca}',
+      '.nxm-title{font-size:22px;line-height:1.2;font-weight:800;margin-top:5px;color:#f4f8fc}',
+      '.nxm-subtitle{font-size:12px;color:#9fb2c5;margin-top:6px;line-height:1.5;overflow-wrap:anywhere}',
+      '.nxm-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #38536c;border-radius:999px;background:#14283b;color:#c8dded;font-size:10px;font-weight:800;letter-spacing:.6px;white-space:nowrap}',
+      '.nxm-chip.ok,.nxm-chip.success{background:#0d332c;border-color:#17604e;color:#9cf0ce}',
+      '.nxm-chip.warn{background:#3a2c12;border-color:#7a5b1e;color:#f7d58b}',
+      '.nxm-chip.bad{background:#3d1c25;border-color:#7f2e42;color:#ffb3c0}',
+      '.nxm-chip.info{background:#172c43;border-color:#365c7b;color:#b5d9f5}',
+      '.nxm-file{margin-top:14px;padding:11px 12px;border-radius:11px;background:rgba(22,43,63,.82);border:1px solid #29445d;display:flex;gap:10px;align-items:center;min-width:0}',
+      '.nxm-fileicon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#203c57;font-size:17px;flex:none}',
+      '.nxm-filetext{min-width:0;font-size:12px;font-weight:700;overflow-wrap:anywhere;color:#e5f1fb}',
+      '.nxm-filemeta{font-size:10px;color:#91abc1;margin-top:4px;font-weight:500}',
+      '.nxm-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-top:12px}',
+      '.nxm-metric{padding:11px;border:1px solid #294158;border-radius:11px;background:rgba(17,35,53,.88);min-width:0}',
+      '.nxm-metric-label{font-size:10px;color:#8ea9c1;font-weight:700;letter-spacing:.3px}',
+      '.nxm-metric-value{font-size:18px;line-height:1.25;color:#f4f8fc;font-weight:800;margin-top:6px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}',
+      '.nxm-metric-hint{font-size:10px;color:#7892a9;margin-top:4px;overflow-wrap:anywhere}',
+      '.nxm-section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 9px}',
+      '.nxm-section-title{font-size:12px;font-weight:800;color:#c7d9e8;letter-spacing:.7px;text-transform:uppercase}',
+      '.nxm-flow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px}',
+      '.nxm-stage{padding:9px 7px;border-radius:10px;border:1px solid #2a4055;background:rgba(15,30,45,.86);min-width:0}',
+      '.nxm-stage-top{display:flex;align-items:center;gap:5px;font-size:10px;font-weight:800;color:#d8e6f2}',
+      '.nxm-stage-dot{width:17px;height:17px;border-radius:50%;display:grid;place-items:center;font-size:10px;background:#263d52;color:#bdd1e1;flex:none}',
+      '.nxm-stage.ok{border-color:#1d654f;background:rgba(12,57,44,.42)} .nxm-stage.ok .nxm-stage-dot{background:#17634b;color:#c0ffe5}',
+      '.nxm-stage.warn{border-color:#77591d;background:rgba(65,48,15,.38)} .nxm-stage.warn .nxm-stage-dot{background:#7a5a1f;color:#ffe8b0}',
+      '.nxm-stage.bad{border-color:#7a3041;background:rgba(68,22,34,.4)} .nxm-stage.bad .nxm-stage-dot{background:#8b3549;color:#ffe0e6}',
+      '.nxm-stage-detail{font-size:9px;line-height:1.4;color:#89a1b6;margin-top:6px;overflow-wrap:anywhere}',
+      '.nxm-bottom{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:15px}',
+      '.nxm-btn{border:1px solid #35536d;background:#1a3045;color:#d7e7f4;padding:9px 12px;border-radius:9px;font-size:11px;font-weight:800;cursor:pointer}',
+      '.nxm-btn.primary{background:#1b6b62;border-color:#278b7d;color:#fff}',
+      '.nxm-btn.ghost{background:transparent}',
+      '.nxm-btn:disabled{opacity:.45;cursor:default}',
+      '.nxm-hint{font-size:10px;line-height:1.5;color:#7892a9;margin-top:12px}',
+      '.nxm-updated{font-size:10px;color:#7892a9;margin-top:10px}',
+      '.nxm-backdrop{position:absolute;inset:0;background:rgba(1,7,14,.67);opacity:0;pointer-events:none;transition:opacity .25s;z-index:4}',
+      '.nxm-drawer{position:absolute;z-index:5;right:0;top:0;bottom:0;height:100%;max-height:100%;width:min(94%,620px);background:#0c1724;border-left:1px solid #30475c;box-shadow:-18px 0 38px rgba(0,0,0,.28);transform:translateX(103%);transition:transform .28s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;min-height:0;overflow:hidden;touch-action:pan-y}',
+      '.nxm-root.nxm-open .nxm-drawer{transform:translateX(0)} .nxm-root.nxm-open .nxm-backdrop{opacity:1;pointer-events:auto}',
+      '.nxm-drawer-head{display:flex;justify-content:space-between;align-items:center;padding:14px 15px;border-bottom:1px solid #263c50;background:#102133;gap:10px;flex:none}',
+      '.nxm-drawer-title{font-size:15px;font-weight:800;color:#f1f7fc}',
+      '.nxm-drawer-kicker{font-size:9px;color:#7fa9ca;letter-spacing:1.4px;font-weight:800;margin-bottom:4px}',
+      '.nxm-drawer-body{padding:13px 14px 22px;flex:1 1 0;min-height:0;height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}',
+      '.nxm-panel{border:1px solid #263e54;border-radius:11px;background:#111f2e;margin-bottom:11px;overflow:hidden}',
+      '.nxm-panel-head{padding:10px 11px;border-bottom:1px solid #263e54;font-size:11px;color:#cfe0ed;font-weight:800;letter-spacing:.5px}',
+      '.nxm-panel-content{padding:10px 11px}',
+      '.nxm-panel-note{font-size:10px;line-height:1.5;color:#8ea5ba;margin-top:4px}',
+      '.nxm-kv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}',
+      '.nxm-kv{padding:7px 8px;border-radius:8px;background:#0c1926;border:1px solid #23384b;min-width:0}',
+      '.nxm-kv-label{font-size:9px;color:#819bb1;font-weight:700}',
+      '.nxm-kv-value{font-size:11px;color:#e1edf7;margin-top:4px;overflow-wrap:anywhere;white-space:pre-wrap}',
+      '.nxm-kv-value.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px}',
+      '.nxm-piece-row{display:grid;grid-template-columns:42px 1fr 1fr 1fr;gap:5px;padding:7px 5px;border-bottom:1px solid #23384b;font-size:9px;color:#c6d8e7;align-items:center}',
+      '.nxm-piece-row.head{color:#7897b1;font-weight:800}',
+      '.nxm-event{display:flex;gap:9px;padding:9px 0;border-bottom:1px solid #23384b;align-items:flex-start}',
+      '.nxm-event-dot{width:8px;height:8px;border-radius:50%;background:#5c88ad;margin:4px 0 0;flex:none}',
+      '.nxm-event.warning .nxm-event-dot{background:#e6b44d} .nxm-event.error .nxm-event-dot{background:#ed6a83} .nxm-event.success .nxm-event-dot{background:#4ac39a}',
+      '.nxm-event-title{font-size:10px;color:#dce9f4;font-weight:800}',
+      '.nxm-event-detail{font-size:9px;color:#829bb1;margin-top:3px;line-height:1.45;overflow-wrap:anywhere}',
+      '.nxm-event-time{font-size:9px;color:#69869e;white-space:nowrap;margin-left:auto}',
+      '.nxm-pre{white-space:pre-wrap;word-break:break-word;max-height:none;overflow:visible;background:#07111b;border:1px solid #263e54;color:#a8c8de;padding:10px;border-radius:8px;font:9px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}',
+      '.nxm-muted{color:#839ab0;font-size:10px;line-height:1.5}',
+      '@media(max-width:620px){.nxm-root{height:100%;min-height:0}.nxm-main{padding:12px}.nxm-title{font-size:19px}.nxm-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.nxm-flow{grid-template-columns:repeat(3,minmax(0,1fr))}.nxm-metric-value{font-size:16px}.nxm-drawer{width:100%}.nxm-drawer-body{padding:10px 10px 20px}.nxm-kv-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}',
+      '@media(prefers-reduced-motion:reduce){.nxm-drawer,.nxm-backdrop{transition:none}}'
+    ].join('\n');
+
+    const metric = (label, id, hint) => el('div', { class: 'nxm-metric' },
+      el('div', { class: 'nxm-metric-label', text: label }),
+      el('div', { class: 'nxm-metric-value', id }),
+      el('div', { class: 'nxm-metric-hint', text: hint || '' })
+    );
+    const main = el('div', { class: 'nxm-main' },
+      el('div', { class: 'nxm-top' },
+        el('div', null,
+          el('div', { class: 'nxm-eyebrow', text: 'NEXSHARE / CENTRAL DE DIAGNÓSTICO' }),
+          el('div', { class: 'nxm-title', id: 'addonMonitorHeadline', text: 'Aguardando atividade' }),
+          el('div', { class: 'nxm-subtitle', id: 'addonMonitorDiagnosis', text: 'Quando o Nuvio solicitar uma fonte, o painel identificará em qual etapa ela avançou ou falhou.' })
+        ),
+        el('span', { class: 'nxm-chip info', id: 'addonMonitorBadge', text: 'INICIALIZANDO' })
+      ),
+      el('div', { class: 'nxm-file' },
+        el('div', { class: 'nxm-fileicon', text: '▶' }),
+        el('div', { style: { minWidth: '0', flex: '1' } },
+          el('div', { class: 'nxm-filetext', id: 'addonMonitorFile', text: 'Nenhum arquivo selecionado' }),
+          el('div', { class: 'nxm-filemeta', id: 'addonMonitorHash', text: 'Aguardando InfoHash' })
+        )
+      ),
+      el('div', { class: 'nxm-metrics' },
+        metric('CONTINUIDADE', 'addonMetricContiguous', 'Bytes sequenciais do início'),
+        metric('DOWNLOAD', 'addonMetricSpeed', 'Velocidade atual do torrent'),
+        metric('SWARM', 'addonMetricSwarm', 'Peers / seeds conectados'),
+        metric('FFMPEG', 'addonMetricFfmpeg', 'Dados convertidos'),
+        metric('HLS → TV', 'addonMetricTv', 'Bytes entregues ao player'),
+        metric('BUFFER À FRENTE', 'addonMetricAhead', 'Limite de saída HLS')
+      ),
+      el('div', { class: 'nxm-section-head' },
+        el('div', { class: 'nxm-section-title', text: 'Caminho da reprodução' }),
+        el('span', { class: 'nxm-muted', id: 'addonMonitorFlowHint', text: '6 etapas' })
+      ),
+      el('div', { class: 'nxm-flow', id: 'addonMonitorFlow' },
+        el('div', { class: 'nxm-muted', text: 'Aguardando os primeiros dados…' })
+      ),
+      el('div', { class: 'nxm-bottom' },
+        el('button', { class: 'nxm-btn primary', onclick: () => openDrawer() }, 'Ver todos os detalhes  →'),
+        el('button', { class: 'nxm-btn', onclick: refreshAddonActivity }, '↻ Atualizar'),
+        el('button', { class: 'nxm-btn', onclick: copyAddonMonitor }, 'Copiar relatório')
+      ),
+      el('div', { class: 'nxm-updated', id: 'addonMonitorUpdated', text: 'Última leitura: aguardando' }),
+      el('div', { class: 'nxm-hint', text: 'Dica: deslize este painel para a esquerda para abrir a gaveta técnica. Lá ficam os erros, dados nativos das peças, histórico e relatório completo.' })
+    );
+
+    const drawer = el('aside', { class: 'nxm-drawer', id: 'addonMonitorDrawer', 'aria-label': 'Detalhes técnicos do monitor' },
+      el('div', { class: 'nxm-drawer-head' },
+        el('div', null,
+          el('div', { class: 'nxm-drawer-kicker', text: 'NEXSHARE / VISÃO AVANÇADA' }),
+          el('div', { class: 'nxm-drawer-title', text: 'Gaveta técnica' })
+        ),
+        el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+          el('button', { class: 'nxm-btn', id: 'addonMonitorAuto', onclick: toggleAddonMonitorAuto }, 'Auto: ligado'),
+          el('button', { class: 'nxm-btn', onclick: closeDrawer, 'aria-label': 'Fechar detalhes' }, 'Fechar ✕')
+        )
+      ),
+      el('div', { class: 'nxm-drawer-body' },
+        el('div', { class: 'nxm-bottom', style: { margin: '0 0 12px' } },
+          el('button', { class: 'nxm-btn primary', onclick: copyAddonMonitor }, 'Copiar relatório completo'),
+          el('button', { class: 'nxm-btn', onclick: copyAddonRawJson }, 'Copiar JSON'),
+          el('button', { class: 'nxm-btn ghost', onclick: refreshAddonActivity }, 'Atualizar agora')
+        ),
+        el('div', { id: 'addonMonitorDetails' },
+          el('div', { class: 'nxm-muted', text: 'Os detalhes aparecerão aqui quando o primeiro diagnóstico chegar.' })
+        ),
+        el('div', { class: 'nxm-panel' },
+          el('div', { class: 'nxm-panel-head' }, 'HISTÓRICO DE EVENTOS',
+            el('button', { class: 'nxm-btn ghost', style: { float: 'right', padding: '3px 7px', fontSize: '9px' }, onclick: clearAddonMonitorHistory }, 'Limpar histórico')
+          ),
+          el('div', { class: 'nxm-panel-content', id: 'addonMonitorEvents' },
+            el('div', { class: 'nxm-muted', text: 'Nenhum evento registrado nesta sessão.' })
+          )
+        ),
+        el('div', { class: 'nxm-panel' },
+          el('div', { class: 'nxm-panel-head' }, 'RESPOSTA BRUTA DA API'),
+          el('div', { class: 'nxm-panel-content' },
+            el('div', { class: 'nxm-panel-note', text: 'Snapshot completo recebido de /api/addon/activity. O relatório copiado inclui este JSON e o histórico de eventos.' }),
+            el('pre', { class: 'nxm-pre', id: 'addonMonitorRaw', text: 'Aguardando dados…' })
+          )
+        )
+      )
+    );
+    const backdrop = el('div', { class: 'nxm-backdrop', onclick: closeDrawer });
+    const root = el('div', { class: 'nxm-root', id: 'addonMonitorRoot' },
+      el('style', { text: css }),
+      main,
+      backdrop,
+      drawer
+    );
+
+    function openDrawer() { root.classList.add('nxm-open'); }
+    function closeDrawer() { root.classList.remove('nxm-open'); }
+    root.addEventListener('touchstart', e => {
+      if (!e.touches || !e.touches.length) return;
+      const t = e.touches[0];
+      root._nxTouchStart = { x: t.clientX, y: t.clientY, inDrawer: !!(e.target && e.target.closest && e.target.closest('#addonMonitorDrawer')) };
+    }, { passive: true });
+    root.addEventListener('touchend', e => {
+      const start = root._nxTouchStart;
+      if (!start || !e.changedTouches || !e.changedTouches.length) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - start.x, dy = t.clientY - start.y;
+      root._nxTouchStart = null;
+      if (Math.abs(dx) < 58 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+      if (start.inDrawer && dx > 0) closeDrawer();
+      else if (!start.inDrawer && dx < 0) openDrawer();
+    }, { passive: true });
+    return root;
+  }
+
+  function addonMonitorKV(label, value, mono) {
+    const shown = value == null || value === '' ? '—' : String(value);
+    return el('div', { class: 'nxm-kv' },
+      el('div', { class: 'nxm-kv-label', text: label }),
+      el('div', { class: 'nxm-kv-value' + (mono ? ' mono' : ''), text: shown })
+    );
+  }
+
+  function addonMonitorPanel(title, children, note) {
+    return el('section', { class: 'nxm-panel' },
+      el('div', { class: 'nxm-panel-head' }, title),
+      el('div', { class: 'nxm-panel-content' },
+        note ? el('div', { class: 'nxm-panel-note', text: note, style: { marginBottom: '9px' } }) : null,
+        el('div', { class: 'nxm-kv-grid' }, ...(children || []))
+      )
+    );
+  }
+
+  function addonMonitorStage(name, state, detail) {
+    const symbol = state === 'ok' ? '✓' : state === 'bad' ? '!' : state === 'warn' ? '!' : '·';
+    return el('div', { class: 'nxm-stage ' + (state || 'wait') },
+      el('div', { class: 'nxm-stage-top' },
+        el('span', { class: 'nxm-stage-dot', text: symbol }),
+        el('span', { text: name })
+      ),
+      el('div', { class: 'nxm-stage-detail', text: detail || 'Aguardando' })
+    );
+  }
+
+  function findAddonActiveTask(r) {
+    const tasks = r && Array.isArray(r.tasks) ? r.tasks : [];
+    const hash = String(r && r.lastHash || '').toLowerCase();
+    return tasks.find(t => hash && String(t.hash || '').toLowerCase() === hash)
+      || tasks.find(t => t.streaming)
+      || tasks[0]
+      || null;
+  }
+
+  function diagnoseAddonActivity(r, task) {
+    const pd = task && task.pieceDiagnostics;
+    const hlsRequestAt = Number(r.lastHlsRequestAt || 0);
+    const playbackRequestAt = Number(r.lastRequestAt || 0);
+    const hlsStatusCurrent = hlsRequestAt > 0 && (!playbackRequestAt || hlsRequestAt >= playbackRequestAt);
+    const hlsStatus = hlsStatusCurrent ? Number(r.lastHlsResponseStatus || 0) : 0;
+    const segments = Number(r.hlsSegments || 0);
+    const delivered = Number(r.hlsHttpBytesSent || r.bytesSentThisRequest || 0);
+    const contiguous = Number(r.contiguousBytes || 0);
+    const input = Number(r.ffmpegInputBytes || 0);
+    const output = Number(r.ffmpegOutputBytes || 0);
+    const err = String(r.lastError || (task && task.error) || '').trim();
+    const ffErr = String(r.ffmpegError || '').trim();
+    const sessionSegmentAt = Number(r.hlsSessionLastSegmentAt || 0);
+    const sessionSegmentCount = Number(r.hlsSessionSegmentRequests || 0);
+    const sessionLastSegmentStatus = Number(r.hlsSessionLastSegmentStatus || 0);
+    const sessionLastSegmentName = String(r.hlsSessionLastSegmentName || '');
+    const ahead = Number(r.ffmpegAheadBytes || 0);
+    const aheadLimit = Number(r.ffmpegAheadLimitBytes || 0);
+    const metadataErr = /metadados?.{0,30}n[aã]o chegaram|metadata.{0,20}timeout/i.test(err);
+
+    if (hlsStatus === 401) return {
+      level: 'bad', title: 'HLS recusado por autenticação',
+      reason: 'O cliente pediu um recurso HLS, mas o NexShare respondeu HTTP 401. O token ou a autorização desse pedido não foi aceito.',
+      next: 'Copie o relatório e verifique token, redirecionamento e URL usada pelo player.'
+    };
+    if (hlsStatus === 410) return {
+      level: 'warn', title: 'Sessão HLS expirou ou foi encerrada',
+      reason: 'A TV solicitou uma playlist ou segmento de uma sessão que já não está disponível.',
+      next: 'Inicie uma nova reprodução e não limpe os temporários enquanto ela estiver ativa.'
+    };
+    if (hlsStatus === 502) return {
+      level: 'bad', title: 'FFmpeg encerrou antes da entrega',
+      reason: 'O servidor respondeu HTTP 502 ao pedido HLS. A sessão não tinha um processo de conversão saudável para atender o recurso.',
+      next: ffErr ? 'Veja o erro nativo do FFmpeg na gaveta técnica.' : 'Copie o relatório com o código de saída e o estado do processo.'
+    };
+    if (hlsStatus === 503 && segments === 0) return {
+      level: 'warn', title: 'Primeiro segmento ainda não ficou pronto',
+      reason: 'A playlist chegou ao NexShare, mas ainda não havia um segmento HLS válido para entregar. Isso costuma acontecer enquanto o torrent não fornece bytes contínuos suficientes ou o FFmpeg ainda analisa a entrada.',
+      next: pd && !pd.firstPieceHave
+        ? 'Verifique a disponibilidade e a prioridade da primeira peça do torrent.'
+        : 'Confira bytes contínuos, leitura do FFmpeg e o erro do FFmpeg.'
+    };
+    if (metadataErr) return {
+      level: 'warn', title: 'A fonte não entregou metadados no prazo',
+      reason: 'O NexShare recebeu o magnet, mas não obteve os metadados do torrent dentro do limite efetivo de 7 segundos. Peers conectados não garantem que alguém esteja fornecendo os metadados.',
+      next: 'Escolha outra fonte com swarm mais responsivo. Se isso se repetir em várias fontes, compare hashes e trackers no relatório.'
+    };
+    if (ffErr && !r.hlsProcessAlive && Number(r.ffmpegExitCode) !== -1) return {
+      level: 'bad', title: 'Erro de execução do FFmpeg',
+      reason: ffErr,
+      next: 'Copie o relatório completo; o texto do erro nativo e o código de saída estão incluídos.'
+    };
+    if (hlsStatus >= 400) return {
+      level: 'bad', title: 'Falha HTTP na entrega HLS',
+      reason: 'O último recurso HLS respondeu HTTP ' + hlsStatus + '. O pedido não terminou com sucesso.',
+      next: 'Use o histórico para localizar se a falha foi na playlist ou em um segmento.'
+    };
+    if (r.hlsProcessAlive && sessionSegmentCount > 0 && sessionSegmentAt > 0
+        && Date.now() - sessionSegmentAt > 12000) {
+      const idleSeconds = Math.round((Date.now() - sessionSegmentAt) / 1000);
+      const nearLimit = aheadLimit > 0 && ahead >= aheadLimit * 0.85;
+      return {
+        level: 'warn',
+        title: nearLimit ? 'A TV parou de consumir HLS; FFmpeg chegou ao limite de buffer'
+          : 'A TV deixou de pedir novos segmentos HLS',
+        reason: 'A sessão registrou ' + sessionSegmentCount + ' pedido(s) de segmento. O último (' + (sessionLastSegmentName || 'segmento desconhecido') + ') foi há ' + idleSeconds + ' s, status ' + (sessionLastSegmentStatus || 'sem resposta registrada') + '. '
+          + (nearLimit ? 'O FFmpeg está com ' + fmtSize(ahead) + ' de ' + fmtSize(aheadLimit) + ' à frente e pausou a leitura para não encher o armazenamento.' : 'O processo FFmpeg continua ativo, mas não há pedidos recentes da TV.'),
+        next: 'Confira se a TV ainda atualiza o manifesto e se o último número de segmento está avançando. Esse estado não prova falha do torrent nem confirma decodificação.'
+      };
+    }
+    const lastSegmentPath = String(r.lastHlsRequestPath || r.lastHlsRequest || '');
+    const recentSegmentDelivery = hlsRequestAt > 0
+      && Date.now() - hlsRequestAt < 12000
+      && hlsStatus === 200
+      && /seg\d+\.ts(?:[?#]|$)/i.test(lastSegmentPath)
+      && Number(r.hlsSegmentRequests || 0) > 0;
+    if (delivered > 0 && segments > 0 && recentSegmentDelivery
+        && r.hlsProcessAlive && !/aguardando a TV consumir HLS/i.test(ffErr)) return {
+      level: 'success', title: 'Segmentos HLS recentes foram entregues',
+      reason: 'O NexShare registrou resposta HTTP 200 para um segmento solicitado há poucos segundos. Isso confirma entrega recente de dados, mas não confirma que a TV esteja decodificando ou exibindo o vídeo.',
+      next: 'Se a TV continuar carregando, o problema ainda pode estar no player/decodificador. Verifique se os pedidos de segmentos continuam avançando.'
+    };
+    if (delivered > 0 && segments > 0) return {
+      level: 'warn', title: 'HLS já entregou dados, mas reprodução atual não está confirmada',
+      reason: 'Há ' + fmtSize(delivered) + ' entregues no histórico e ' + Number(segments) + ' segmentos gerados, porém não existe confirmação recente de pedido bem-sucedido de segmento pela TV.',
+      next: 'Não interprete bytes acumulados como reprodução funcionando. Confira o horário, caminho, User-Agent e status do último pedido HLS.'
+    };
+    if (pd && !pd.windowStartHave && String(pd.windowStartPriority || '') !== 'TOP_PRIORITY') return {
+      level: 'bad', title: 'Prioridade da peça da janela não está no máximo',
+      reason: 'A peça #' + pd.windowStart + ' ainda não está completa, mas o libtorrent informa prioridade ' + pd.windowStartPriority + ' em vez de TOP_PRIORITY. A janela exibida pelo NexShare não está refletida na prioridade nativa esperada.',
+      next: 'Copie o relatório completo. Ele inclui primeira peça, peça da janela, prioridades reais e disponibilidade dos peers.'
+    };
+    if (pd && !pd.firstPieceHave && contiguous === 0
+        && Number(pd.pieceIsolationResetCount || 0) >= 2) return {
+      level: 'bad', title: 'A janela de prioridade está sendo reinicializada repetidamente',
+      reason: 'O próprio NexShare detectou ' + Number(pd.pieceIsolationResetCount || 0) + ' reinicializações inesperadas da janela isolada. Isso pode interromper e reabrir pedidos de blocos antes de a primeira peça terminar.',
+      next: 'A correção 1.10.59 usa uma peça sentinela interna ao arquivo, evitando confundir a última peça compartilhada com o próximo arquivo.'
+    };
+    if (pd && !pd.firstPieceHave && String(pd.firstPiecePriority || '') !== 'TOP_PRIORITY') return {
+      level: 'bad', title: 'Primeira peça não recebeu prioridade máxima',
+      reason: 'A peça inicial #' + pd.firstPiece + ' ainda falta e a prioridade nativa é ' + pd.firstPiecePriority + ', não TOP_PRIORITY. Isso aponta para problema na aplicação da prioridade, não apenas para falta de seeders.',
+      next: 'Copie o relatório completo para comparar a prioridade solicitada com a prioridade real do libtorrent.'
+    };
+    if (pd && pd.firstPieceHave && contiguous === 0 && Number(r.fileBytes || 0) > 0) return {
+      level: 'bad', title: 'Peça inicial completa, mas continuidade está zerada',
+      reason: 'O libtorrent marca a primeira peça como completa, mas o leitor do arquivo ainda calcula zero bytes contínuos. Isso é uma inconsistência entre a peça, o arquivo selecionado ou a leitura do arquivo.',
+      next: 'Copie o relatório completo. Precisamos conferir fileIndex, caminho selecionado, tamanho e estado nativo das peças.'
+    };
+    if (pd && Number(pd.pieceEvents && pd.pieceEvents.firstPieceHashFailedRecent || 0) > 0) return {
+      level: 'bad', title: 'A primeira peça está falhando na verificação de hash',
+      reason: 'O libtorrent registrou falha de integridade para a peça inicial. Ela pode estar sendo recebida, mas os dados não passam na verificação e precisam ser baixados novamente. Confira o histórico de eventos de peça.',
+      next: 'Compare o contador de falhas de hash, os eventos recentes e a fila de blocos. Isso aponta para dados inválidos/retransmissões, não para FFmpeg ou para o decodificador da LG.'
+    };
+    if (pd && !pd.firstPieceHave && contiguous === 0
+        && Number(pd.firstPieceAvailabilityPeers) > 0
+        && (Number(r.fileBytes || 0) > 0 || Number(task && task.speed || r.torrentSpeed || 0) > 0)) {
+      const queued = !!pd.firstPieceQueued;
+      const requested = Number(pd.firstPieceBlocksRequested || 0);
+      const finished = Number(pd.firstPieceBlocksFinished || 0);
+      const writing = Number(pd.firstPieceBlocksWriting || 0);
+      if (!queued) return {
+        level: 'bad', title: 'A peça zero não entrou na fila de blocos',
+        reason: 'Há peers anunciando a primeira peça e o torrent recebe dados, mas o snapshot nativo não mostra a peça zero na fila de download parcial. Isso aponta para o agendador/picker ou para uma restrição de seleção/prioridade antes de qualquer transferência de blocos dessa peça.',
+        next: 'O relatório agora inclui a fila nativa de peças parciais e os eventos de conclusão/falha. Compare a primeira peça com as seguintes para localizar a decisão do picker.'
+      };
+      if (requested > 0 && finished === 0 && writing === 0) return {
+        level: 'warn', title: 'Blocos da primeira peça solicitados, mas nenhum terminou',
+        reason: 'A peça zero está na fila e possui ' + requested + ' bloco(s) solicitado(s), porém nenhum foi concluído ou gravado no snapshot. Isso desloca a suspeita para entrega dos peers, choke/unchoke, timeout ou pedidos que ficam pendentes.',
+        next: 'Confira os eventos de timeout/falha e repita o snapshot após alguns segundos. A fila distingue falta de agendamento de falta de resposta do swarm.'
+      };
+      return {
+        level: 'warn', title: 'A primeira peça está parcialmente em transferência',
+        reason: 'A fila nativa mostra ' + finished + ' bloco(s) concluído(s), ' + writing + ' gravando e ' + requested + ' solicitado(s), de ' + Number(pd.firstPieceBlocksInPiece || 0) + ' blocos. A peça ainda não passou pela verificação final, então o leitor contínuo permanece em zero.',
+        next: 'Observe se os contadores de blocos avançam e se aparece o evento piece_finished. Não é necessário mexer no FFmpeg enquanto a peça inicial não for validada.'
+      };
+    }
+    if (pd && !pd.firstPieceHave) {
+      const avail = Number(pd.firstPieceAvailabilityPeers);
+      const seeds = Number(task.seeds || 0);
+      if (avail === 0 && seeds === 0) return {
+        level: 'warn', title: 'Nenhuma fonte observada para a primeira peça',
+        reason: 'A primeira peça ainda não está completa, nenhum peer conectado anuncia essa peça e o torrent informa zero seeds conectados. A janela pode estar correta e mesmo assim não existir fornecedor disponível.',
+        next: 'Essa fonte está sem disponibilidade observável para começar. Tente outra fonte/hash.'
+      };
+      if (avail === 0 && seeds > 0) return {
+        level: 'warn', title: 'Primeira peça ainda indisponível',
+        reason: 'A primeira peça não está completa e nenhum peer conectado a anuncia. Há seeds conectados, mas a métrica de disponibilidade do libtorrent conta peers, não seeds; não é possível concluir que os seeds não tenham a peça.',
+        next: 'Aguarde um pouco e observe se a primeira peça muda para completa. Se permanecer parada, escolha outra fonte.'
+      };
+      return {
+        level: 'warn', title: 'Aguardando a primeira peça do arquivo',
+        reason: 'A peça inicial ainda não foi verificada como completa. O total recebido pode incluir peças fora de ordem e não significa que o FFmpeg já possa ler o início do arquivo.',
+        next: 'Observe o indicador de bytes contínuos e a disponibilidade da peça inicial.'
+      };
+    }
+    if (task && task.awaitingSelection) return {
+      level: 'info', title: 'Aguardando metadados e seleção do arquivo',
+      reason: 'O torrent ainda está na fase de descoberta de metadados; nenhum arquivo de vídeo foi confirmado para reprodução.',
+      next: 'Aguarde a lista de arquivos ou tente outra fonte caso o swarm não avance.'
+    };
+    if (contiguous > 0 && input === 0) return {
+      level: 'info', title: 'Arquivo pronto para leitura; FFmpeg ainda não consumiu bytes',
+      reason: 'Há ' + fmtSize(contiguous) + ' bytes contínuos, mas o FFmpeg ainda não registrou leitura de entrada.',
+      next: 'Confira se a sessão HLS está ativa e se o processo continua vivo.'
+    };
+    if (input > 0 && output === 0) return {
+      level: 'warn', title: 'FFmpeg está lendo, mas ainda não gerou saída',
+      reason: 'O FFmpeg recebeu ' + fmtSize(input) + ', mas ainda não produziu saída HLS.',
+      next: ffErr ? 'Verifique o erro nativo do FFmpeg.' : 'Pode estar analisando o container/codecs; observe a evolução por alguns segundos.'
+    };
+    const segmentRequests = Number(r.hlsSegmentRequests || 0);
+    const playlistSegments = Number(r.lastHlsPlaylistSegmentCount || 0);
+    const hlsUserAgent = String(r.lastHlsUserAgent || '');
+    const hlsUserAgentLower = hlsUserAgent.toLowerCase();
+    const manifestByGstreamer = hlsUserAgentLower.includes('gstreamer');
+    const manifestByNuvio = hlsUserAgentLower.includes('nuvio/');
+    if (segments > 0 && delivered === 0 && hlsStatus === 200
+        && Number(r.hlsPlaylistRequests || 0) > 0 && segmentRequests === 0) return {
+      level: 'warn',
+      title: manifestByGstreamer
+        ? 'GStreamer recebeu o manifesto, mas não pediu segmentos'
+        : (manifestByNuvio
+          ? 'Nuvio validou o manifesto; player ainda não pediu segmentos'
+          : 'Manifesto servido, sem pedidos de segmentos'),
+      reason: (manifestByNuvio
+        ? 'O HTTP 200 da playlist veio do resolvedor Nuvio (' + hlsUserAgent + '), não prova que o player da TV abriu o manifesto. '
+        : (manifestByGstreamer
+          ? 'O GStreamer da LG recebeu o manifesto (' + hlsUserAgent + '), mas ainda não pediu nenhum segmento. '
+          : 'A playlist foi entregue, mas o último User-Agent não identifica Nuvio nem GStreamer (' + hlsUserAgent + '). '))
+        + 'A playlist anuncia ' + playlistSegments + ' URL(s) de segmento. Verifique o caminho e o User-Agent da requisição atual antes de atribuir a falha ao torrent ou ao FFmpeg.',
+      next: manifestByNuvio
+        ? 'Aguarde a abertura do player: o teste de origem do Nuvio não é o pedido de mídia. O caminho correto serve a playlist diretamente em /play/index.m3u8 e mantém os segmentos em /api/hls/segNNNNNN.ts.'
+        : 'Confira se o player pede /api/hls/segNNNNNN.ts; se pedir e houver erro HTTP, verifique token, sessão e resposta do segmento.'
+    };
+    if (segments > 0 && delivered === 0) return {
+      level: 'warn', title: 'HLS gerado, mas ainda não entregue à TV',
+      reason: 'O FFmpeg já produziu segmentos, mas ainda não há bytes de segmento registrados como entregues ao cliente.',
+      next: 'Verifique solicitações de segmentos, User-Agent e resposta HTTP.'
+    };
+    if (r.lastRequestAt) return {
+      level: 'info', title: 'Pedido recebido; aguardando avanço da reprodução',
+      reason: String(r.lastStatus || 'O NexShare recebeu um pedido, mas ainda não há evidência suficiente para localizar uma falha.'),
+      next: 'Abra a gaveta técnica para conferir cada etapa e copie o relatório se o estado não mudar.'
+    };
+    return {
+      level: 'info', title: 'Aguardando uma reprodução do Nuvio',
+      reason: 'Ainda não há pedido de reprodução registrado nesta instância do NexShare.',
+      next: 'Inicie um filme pela fonte do addon para preencher as métricas.'
+    };
+  }
+
+  function addonMonitorAddEvent(level, title, detail) {
+    addonMonitorEvents.push({
+      at: Date.now(),
+      level: level || 'info',
+      title: String(title || 'Evento'),
+      detail: String(detail || '')
+    });
+    addonMonitorEvents = addonMonitorEvents.slice(-100);
+    store.set('addonDiagHistory', addonMonitorEvents);
+  }
+
+  function recordAddonMonitorEvents(r) {
+    const task = findAddonActiveTask(r);
+    const pd = task && task.pieceDiagnostics;
+    const prev = addonMonitorPrevious;
+    const hash = String(r.lastHash || '');
+    const session = String(r.hlsSession || '');
+    const err = String(r.lastError || (task && task.error) || '');
+    if (!prev) {
+      addonMonitorAddEvent('info', 'Monitor conectado', 'Primeira leitura de /api/addon/activity.');
+      if (hash) addonMonitorAddEvent('info', 'Fonte atual no primeiro snapshot', 'InfoHash: ' + hash);
+      if (Number(r.lastRequestAt || 0)) addonMonitorAddEvent('info', 'Pedido já estava registrado', String(r.lastStatus || 'Pedido recebido pelo NexShare.'));
+      if (err) addonMonitorAddEvent('error', 'Erro já presente no primeiro snapshot', err);
+      if (pd) addonMonitorAddEvent(pd.firstPieceHave ? 'success' : 'warning',
+        pd.firstPieceHave ? 'Primeira peça já estava completa' : 'Primeira peça ainda faltava',
+        'Peça #' + pd.firstPiece + ' · prioridade ' + pd.firstPiecePriority
+          + ' · peers anunciando ' + pd.firstPieceAvailabilityPeers);
+      if (Number(r.lastHlsResponseStatus || 0)) {
+        const initialCode = Number(r.lastHlsResponseStatus);
+        addonMonitorAddEvent(initialCode >= 400 ? 'warning' : 'info',
+          'Última resposta HLS no primeiro snapshot: HTTP ' + initialCode,
+          String(r.lastHlsRequest || 'Recurso HLS'));
+      }
+      if (Number(r.ffmpegInputBytes || 0) > 0 || Number(r.hlsSegments || 0) > 0) {
+        addonMonitorAddEvent('success', 'Conversão já havia avançado', fmtSize(r.ffmpegInputBytes || 0)
+          + ' lidos · ' + (r.hlsSegments || 0) + ' segmentos gerados · '
+          + fmtSize(r.hlsHttpBytesSent || 0) + ' entregues.');
+      }
+    } else {
+      if (hash && hash !== prev.hash) addonMonitorAddEvent('info', 'Nova fonte recebida', 'InfoHash: ' + hash);
+      if (Number(r.lastRequestAt || 0) && Number(r.lastRequestAt) !== prev.requestAt) {
+        addonMonitorAddEvent('info', 'Pedido de reprodução recebido', String(r.lastStatus || 'Pedido chegou ao NexShare.'));
+      }
+      if (session && session !== prev.session) addonMonitorAddEvent('info', 'Sessão HLS iniciada', 'Sessão: ' + session);
+      if (err && err !== prev.error) addonMonitorAddEvent('error', 'Erro reportado', err);
+      if (prev.hlsStatus !== Number(r.lastHlsResponseStatus || 0) && Number(r.lastHlsResponseStatus || 0)) {
+        const code = Number(r.lastHlsResponseStatus);
+        addonMonitorAddEvent(code >= 400 ? 'warning' : 'info',
+          'Resposta HLS HTTP ' + code,
+          String(r.lastHlsRequest || 'Recurso HLS') + (r.lastHlsUserAgent ? ' · ' + r.lastHlsUserAgent : ''));
+      }
+      if (pd && prev.firstHave !== !!pd.firstPieceHave) {
+        addonMonitorAddEvent(pd.firstPieceHave ? 'success' : 'warning',
+          pd.firstPieceHave ? 'Primeira peça verificada' : 'Primeira peça indisponível',
+          'Peça #' + pd.firstPiece + ' · prioridade ' + pd.firstPiecePriority
+            + ' · peers anunciando ' + pd.firstPieceAvailabilityPeers);
+      }
+      if (pd && prev.firstAvailability !== Number(pd.firstPieceAvailabilityPeers)) {
+        const availability = Number(pd.firstPieceAvailabilityPeers);
+        addonMonitorAddEvent(availability > 0 ? 'info' : 'warning',
+          'Disponibilidade da primeira peça mudou',
+          'Peers anunciando: ' + availability + ' · seeds conectados: ' + (task ? task.seeds : 0));
+      }
+      if (pd && prev.firstPriority && prev.firstPriority !== String(pd.firstPiecePriority || '')) {
+        addonMonitorAddEvent('info', 'Prioridade nativa da primeira peça mudou',
+          prev.firstPriority + ' → ' + pd.firstPiecePriority);
+      }
+      if (pd && prev.windowStart !== Number(pd.windowStart)) {
+        addonMonitorAddEvent('info', 'Janela de prioridade avançou',
+          'Peça inicial da janela: #' + prev.windowStart + ' → #' + pd.windowStart);
+      }
+      if (task && prev.taskState && prev.taskState !== String(task.status || '')) {
+        addonMonitorAddEvent('info', 'Estado do torrent mudou', prev.taskState + ' → ' + task.status);
+      }
+      const contig = Number(r.contiguousBytes || 0);
+      if (contig >= prev.contiguous + 16 * 1024 * 1024) {
+        addonMonitorAddEvent('success', 'Bytes contínuos avançaram', fmtSize(prev.contiguous) + ' → ' + fmtSize(contig));
+      }
+      const segments = Number(r.hlsSegments || 0);
+      if (segments >= prev.segments + 5) addonMonitorAddEvent('success', 'Segmentos HLS gerados', segments + ' segmentos no total.');
+      const sent = Number(r.hlsHttpBytesSent || 0);
+      if (sent >= prev.sent + 16 * 1024 * 1024) addonMonitorAddEvent('success', 'Vídeo entregue à TV', fmtSize(sent) + ' enviados nesta sessão.');
+      if (String(r.ffmpegState || '') !== prev.ffmpegState && r.ffmpegState) {
+        addonMonitorAddEvent('info', 'Estado do FFmpeg alterado', String(r.ffmpegState));
+      }
+    }
+    addonMonitorPrevious = {
+      hash,
+      session,
+      error: err,
+      requestAt: Number(r.lastRequestAt || 0),
+      hlsStatus: Number(r.lastHlsResponseStatus || 0),
+      firstHave: pd ? !!pd.firstPieceHave : null,
+      firstAvailability: pd ? Number(pd.firstPieceAvailabilityPeers) : null,
+      firstPriority: pd ? String(pd.firstPiecePriority || '') : '',
+      windowStart: pd ? Number(pd.windowStart) : -1,
+      taskState: task ? String(task.status || '') : '',
+      contiguous: Number(r.contiguousBytes || 0),
+      segments: Number(r.hlsSegments || 0),
+      sent: Number(r.hlsHttpBytesSent || 0),
+      ffmpegState: String(r.ffmpegState || '')
+    };
+  }
+
+  function renderAddonMonitorEvents() {
+    const target = $('#addonMonitorEvents');
+    if (!target) return;
+    if (!addonMonitorEvents.length) {
+      fill(target, el('div', { class: 'nxm-muted', text: 'Nenhum evento registrado ainda. O painel registra mudanças de fonte, erros, peças, FFmpeg e entrega HLS.' }));
+      return;
+    }
+    fill(target, ...addonMonitorEvents.slice(-30).reverse().map(ev =>
+      el('div', { class: 'nxm-event ' + (ev.level || 'info') },
+        el('span', { class: 'nxm-event-dot' }),
+        el('div', { style: { minWidth: '0', flex: '1' } },
+          el('div', { class: 'nxm-event-title', text: ev.title }),
+          el('div', { class: 'nxm-event-detail', text: ev.detail })
+        ),
+        el('div', { class: 'nxm-event-time', text: new Date(ev.at).toLocaleTimeString() })
+      )
+    ));
+  }
+
+  function renderAddonMonitorDetails(r, task, diagnosis) {
+    const target = $('#addonMonitorDetails');
+    if (!target) return;
+    const pd = task && task.pieceDiagnostics;
+    const requestDuration = r.lastAddonRequestInFlight
+      ? Math.round(Number(r.lastAddonRequestAgeMs || 0) / 1000) + ' s · em andamento'
+      : r.lastRequestAt && r.lastRequestEndedAt && Number(r.lastRequestEndedAt) >= Number(r.lastRequestAt)
+        ? (Number(r.lastRequestEndedAt) - Number(r.lastRequestAt)) + ' ms'
+        : r.lastRequestAt ? 'Sem horário final confiável' : '—';
+    const taskState = task
+      ? (task.error ? 'Erro' : task.awaitingSelection ? 'Aguardando metadados/seleção' : String(task.status || '—'))
+      : 'Nenhuma tarefa torrent';
+    const children = [];
+
+    children.push(addonMonitorPanel('DIAGNÓSTICO / CAUSA MAIS PROVÁVEL', [
+      addonMonitorKV('Conclusão', diagnosis.title),
+      addonMonitorKV('Gravidade', diagnosis.level.toUpperCase()),
+      addonMonitorKV('Próximo passo', diagnosis.next),
+      addonMonitorKV('Evidência', diagnosis.reason)
+    ], 'A conclusão é calculada a partir do último snapshot. “Provável” não substitui uma evidência que ainda não foi coletada.'));
+
+    children.push(addonMonitorPanel('IDENTIFICAÇÃO DA TENTATIVA', [
+      addonMonitorKV('InfoHash', r.lastHash, true),
+      addonMonitorKV('Sessão HLS', r.hlsSession, true),
+      addonMonitorKV('Arquivo selecionado', r.lastFile),
+      addonMonitorKV('Estado da tarefa', taskState),
+      addonMonitorKV('Último pedido', r.lastRequestAt ? new Date(r.lastRequestAt).toLocaleString() : 'Nenhum'),
+      addonMonitorKV('Duração do pedido', requestDuration),
+      addonMonitorKV('Etapa atual', r.lastAddonRequestStage || '—'),
+      addonMonitorKV('Idade da etapa', r.lastAddonRequestStageAgeMs ? (Math.round(Number(r.lastAddonRequestStageAgeMs) / 1000) + ' s') : '—'),
+      addonMonitorKV('Pedido em andamento', r.lastAddonRequestInFlight ? 'Sim · ' + Math.round(Number(r.lastAddonRequestAgeMs || 0) / 1000) + ' s' : 'Não'),
+      addonMonitorKV('Status informado pelo NexShare', r.lastStatus),
+      addonMonitorKV('Erro da tarefa', task && task.error)
+    ]));
+
+    children.push(addonMonitorPanel('TORRENT / SWARM / ARQUIVO', [
+      addonMonitorKV('Nome', task && task.name),
+      addonMonitorKV('Hash', task && task.hash, true),
+      addonMonitorKV('Pasta temporária', task && task.dest, true),
+      addonMonitorKV('Estado', task && task.status),
+      addonMonitorKV('Recebido no torrent', fmtSize(task && task.done || r.torrentBytes || 0) + ' / ' + fmtSize(task && task.total || 0)),
+      addonMonitorKV('Arquivo selecionado', fmtSize(r.fileBytes || 0) + ' / ' + fmtSize(r.sourceLength || 0)),
+      addonMonitorKV('Bytes contínuos', fmtSize(r.contiguousBytes || 0)),
+      addonMonitorKV('Velocidade', fmtRate(task && task.speed || r.torrentSpeed || 0)),
+      addonMonitorKV('Upload', fmtRate(task && task.upSpeed || r.torrentUploadSpeed || 0)),
+      addonMonitorKV('Peers / seeds', (task ? task.peers : r.torrentPeers) + ' / ' + (task ? task.seeds : r.torrentSeeds)),
+      addonMonitorKV('ETA estimada', task && Number(task.eta) >= 0 ? String(task.eta) + ' s' : '—'),
+      addonMonitorKV('Arquivo existe no disco', r.sourceExists ? 'Sim' : 'Não / não informado'),
+      addonMonitorKV('Tamanho do arquivo', fmtSize(r.sourceLength || 0)),
+      addonMonitorKV('Arquivo prioritário', task && task.priorityFile),
+      addonMonitorKV('Seleção', task && Array.isArray(task.selected) ? task.selected.join(', ') : 'Padrão / não informado')
+    ]));
+
+    if (task && task.streaming) {
+      children.push(addonMonitorPanel('PEÇAS NATIVAS / PRIORIDADE REAL', [
+        addonMonitorKV('Isolamento', task.pieceIsolationReady ? 'Ativo' : 'Pendente'),
+        addonMonitorKV('Reinicializações inesperadas da janela', pd && pd.pieceIsolationResetCount || 0),
+        addonMonitorKV('Peça sentinela interna', pd && pd.pieceIsolationSentinelPiece >= 0 ? '#' + pd.pieceIsolationSentinelPiece : 'Não aplicável'),
+        addonMonitorKV('Prioridade da sentinela', pd && pd.pieceIsolationSentinelPriority || '—'),
+        addonMonitorKV('Última reinicialização', pd && pd.pieceIsolationLastResetAt ? new Date(pd.pieceIsolationLastResetAt).toLocaleTimeString() : 'Nenhuma'),
+        addonMonitorKV('Estratégia de prioridade', pd && pd.priorityStrategy || 'Não informada'),
+        addonMonitorKV('Arquivo isolado', task.pieceWindowFile),
+        addonMonitorKV('Janela', task.pieceWindowStart + '–' + task.pieceWindowEnd),
+        addonMonitorKV('Peças na janela', task.pieceWindowPieces),
+        addonMonitorKV('Tamanho da janela', fmtSize(task.pieceWindowBytes || 0)),
+        addonMonitorKV('Primeira peça', pd ? '#' + pd.firstPiece : 'Sem diagnóstico'),
+        addonMonitorKV('Primeira peça completa', pd ? (pd.firstPieceHave ? 'Sim' : 'Não') : '—'),
+        addonMonitorKV('Prioridade da primeira', pd && pd.firstPiecePriority),
+        addonMonitorKV('Peers anunciando primeira', pd && pd.firstPieceAvailabilityPeers),
+        addonMonitorKV('Primeira peça na fila nativa', pd ? (pd.firstPieceQueued ? 'Sim' : 'Não') : '—'),
+        addonMonitorKV('Blocos da primeira peça', pd ? (pd.firstPieceBlocksFinished + ' concluídos · ' + pd.firstPieceBlocksWriting + ' gravando · ' + pd.firstPieceBlocksRequested + ' solicitados / ' + pd.firstPieceBlocksInPiece) : '—'),
+        addonMonitorKV('Falhas de hash da primeira', pd && pd.pieceEvents && pd.pieceEvents.firstPieceHashFailedRecent || 0),
+        addonMonitorKV('Fila parcial do torrent', pd && pd.downloadQueueEntries),
+        addonMonitorKV('Peça da janela', pd && '#' + pd.windowStart),
+        addonMonitorKV('Peça da janela completa', pd ? (pd.windowStartHave ? 'Sim' : 'Não') : '—'),
+        addonMonitorKV('Prioridade da janela', pd && pd.windowStartPriority),
+        addonMonitorKV('Peers anunciando janela', pd && pd.windowStartAvailabilityPeers),
+        addonMonitorKV('Eventos de peças concluídas', pd && pd.pieceEvents && pd.pieceEvents.pieceFinishedTotal || 0),
+        addonMonitorKV('Falhas de hash no torrent', pd && pd.pieceEvents && pd.pieceEvents.hashFailedTotal || 0),
+        addonMonitorKV('Erro do diagnóstico', pd && pd.error)
+      ], 'A disponibilidade é uma indicação do swarm. A fila nativa mostra se a peça recebeu pedidos de blocos; eventos registram conclusões e falhas de hash.'));
+
+      if (pd && pd.pieceEvents && Array.isArray(pd.pieceEvents.recent) && pd.pieceEvents.recent.length) {
+        const recentPieceEvents = pd.pieceEvents.recent.slice(-12).reverse();
+        children.push(addonMonitorPanel('EVENTOS NATIVOS DAS PEÇAS', [
+          addonMonitorKV('Último evento', recentPieceEvents[0].type),
+          addonMonitorKV('Última peça afetada', '#' + recentPieceEvents[0].piece),
+          addonMonitorKV('Falhas de hash da peça inicial', pd.pieceEvents.firstPieceHashFailedRecent || 0),
+          addonMonitorKV('Conclusões da peça inicial', pd.pieceEvents.firstPieceFinishedRecent || 0)
+        ], recentPieceEvents.map(e => new Date(e.at).toLocaleTimeString() + ' · ' + e.type + ' · peça #' + e.piece).join('\\n')));
+      }
+
+      if (pd && Array.isArray(pd.sample)) {
+        const sample = el('div', { style: { marginTop: '9px' } },
+          el('div', { class: 'nxm-piece-row head' },
+            el('span', { text: 'PEÇA' }),
+            el('span', { text: 'PRESENÇA' }),
+            el('span', { text: 'PRIORIDADE' }),
+            el('span', { text: 'PEERS' })
+          ),
+          ...pd.sample.map(piece => el('div', { class: 'nxm-piece-row' },
+            el('span', { text: '#' + piece.index }),
+            el('span', { text: piece.have ? 'Completa' : 'Faltando' }),
+            el('span', { text: piece.priority }),
+            el('span', { text: String(piece.availabilityPeers) })
+          ))
+        );
+        children.push(el('section', { class: 'nxm-panel' },
+          el('div', { class: 'nxm-panel-head', text: 'AMOSTRA DAS SEIS PRIMEIRAS PEÇAS' }),
+          el('div', { class: 'nxm-panel-content' }, sample)
+        ));
+      }
+    }
+
+    children.push(addonMonitorPanel('PLAYLIST HLS / COMPATIBILIDADE DO PLAYER', [
+      addonMonitorKV('Playlist servida', r.lastHlsResponseStatus === 200 ? 'HTTP 200' : (r.lastHlsResponseStatus || '—')),
+      addonMonitorKV('Content-Type', r.lastHlsPlaylistContentType || '—'),
+      addonMonitorKV('Tamanho da playlist', fmtSize(r.lastHlsPlaylistBytes || 0)),
+      addonMonitorKV('Segmentos listados na playlist', r.lastHlsPlaylistSegmentCount || 0),
+      addonMonitorKV('Cabeçalho #EXTM3U', r.lastHlsPlaylistHasHeader ? 'Presente' : 'Ausente'),
+      addonMonitorKV('Tags #EXTINF', r.lastHlsPlaylistHasExtInf ? 'Presentes' : 'Ausentes'),
+      addonMonitorKV('Primeira URL de segmento', r.lastHlsPlaylistFirstSegmentUrl || '—', true),
+      addonMonitorKV('Caminho solicitado pela TV', r.lastHlsRequestPath || '—', true),
+      addonMonitorKV('Host / protocolo encaminhado', (r.lastHlsRequestHost || '—') + ' / ' + (r.lastHlsRequestForwardedProto || '—')),
+      addonMonitorKV('Range solicitado', r.lastHlsRequestRange || 'Nenhum'),
+      addonMonitorKV('Referer (sem query)', r.lastHlsRequestRefererPath || '—', true)
+    ], r.lastHlsPlaylistPreview || 'A playlist servida ainda não foi capturada.'));
+
+    children.push(addonMonitorPanel('FFMPEG / CONVERSÃO / BUFFER HLS', [
+      addonMonitorKV('Conversão necessária', r.conversion ? 'Sim' : 'Não / stream direto'),
+      addonMonitorKV('Estado do FFmpeg', r.ffmpegState),
+      addonMonitorKV('Processo ativo', r.hlsProcessAlive ? 'Sim' : 'Não'),
+      addonMonitorKV('Código de saída', r.ffmpegExitCode),
+      addonMonitorKV('Bytes lidos', fmtSize(r.ffmpegInputBytes || 0)),
+      addonMonitorKV('Bytes gerados', fmtSize(r.ffmpegOutputBytes || 0)),
+      addonMonitorKV('Segmentos gerados', r.hlsSegments),
+      addonMonitorKV('Buffer à frente', fmtSize(r.ffmpegAheadBytes || 0)),
+      addonMonitorKV('Limite do buffer', fmtSize(r.ffmpegAheadLimitBytes || 0)),
+      addonMonitorKV('Erro / stderr', r.ffmpegError)
+    ]));
+
+    children.push(addonMonitorPanel('HLS / REQUISIÇÕES / TV', [
+      addonMonitorKV('Pedidos de playlist', r.hlsPlaylistRequests),
+      addonMonitorKV('Pedidos de segmentos', r.hlsSegmentRequests),
+      addonMonitorKV('Espera pelo primeiro segmento', r.lastHlsStartupWaitMs != null ? (r.lastHlsStartupWaitMs + ' ms') : '—'),
+      addonMonitorKV('503 playlist / segmento', (r.hls503PlaylistResponses || 0) + ' / ' + (r.hls503SegmentResponses || 0)),
+      addonMonitorKV('Motivo da última resposta HLS', r.lastHlsResponseReason || '—'),
+      addonMonitorKV('Último recurso pedido', r.lastHlsRequest),
+      addonMonitorKV('Último HTTP', (r.lastHlsResponseStatus || 0) + (r.lastHlsRequestAt && r.lastRequestAt && Number(r.lastHlsRequestAt) < Number(r.lastRequestAt) ? ' (tentativa anterior)' : '')),
+      addonMonitorKV('Bytes entregues pela sessão', fmtSize(r.hlsHttpBytesSent || 0)),
+      addonMonitorKV('Bytes nesta tentativa', fmtSize(r.bytesSentThisRequest || 0)),
+      addonMonitorKV('Bytes acumulados', fmtSize(r.bytesSentTotal || 0)),
+      addonMonitorKV('User-Agent da TV', r.lastHlsUserAgent),
+      addonMonitorKV('Media type', r.mediaType),
+      addonMonitorKV('Probe requests', r.probeRequests),
+      addonMonitorKV('Último probe', r.lastProbeAt ? new Date(r.lastProbeAt).toLocaleString() : '—')
+    ]));
+
+    children.push(addonMonitorPanel('LIMPEZA / CONFIGURAÇÃO', [
+      addonMonitorKV('Limpeza automática', r.autoCleanup ? 'Ativada' : 'Desativada'),
+      addonMonitorKV('Inatividade configurada', (r.cleanupIdleSeconds || 0) + ' s'),
+      addonMonitorKV('Buffer HLS configurado', (r.hlsAheadMiB || 0) + ' MiB'),
+      addonMonitorKV('Conexões ativas (addon + HLS)', r.activeStreams),
+      addonMonitorKV('Pedidos ativos do addon', r.activeAddonRequests),
+      addonMonitorKV('Processos HLS ativos', r.activeHlsSessions),
+      addonMonitorKV('Última requisição HLS', r.lastHlsRequestAt ? new Date(r.lastHlsRequestAt).toLocaleString() : '—'),
+      addonMonitorKV('Última resposta concluída', r.lastRequestEndedAt ? new Date(r.lastRequestEndedAt).toLocaleString() : '—')
+    ], 'Os valores acima são somente leitura. A gaveta não executa limpeza nem altera torrents.'));
+    fill(target, ...children);
+  }
+
+  function sanitizeAddonSnapshot(snapshot) {
+    const clean = JSON.parse(JSON.stringify(snapshot || {}));
+    (clean.tasks || []).forEach(task => {
+      if (task.url) task.url = String(task.url).startsWith('magnet:')
+        ? '[magnet omitido no relatório; InfoHash preservado]'
+        : '[URL omitida no relatório]';
+    });
+    return clean;
+  }
+
+  function buildAddonDiagnosticReport() {
+    const r = addonMonitorSnapshot || {};
+    const task = findAddonActiveTask(r);
+    const diagnosis = diagnoseAddonActivity(r, task);
+    return {
+      application: 'NexShare',
+      version: String(r.version || 'desconhecida'),
+      reportGeneratedAt: new Date().toISOString(),
+      diagnosis: diagnosis,
+      recentEvents: addonMonitorEvents.slice(-100),
+      snapshot: sanitizeAddonSnapshot(r)
+    };
+  }
+
+  function copyAddonMonitor() {
+    if (!addonMonitorSnapshot) { toast('Ainda não há dados para copiar'); return; }
+    copyText(JSON.stringify(buildAddonDiagnosticReport(), null, 2), 'Relatório completo copiado!');
+  }
+
+  function copyAddonRawJson() {
+    if (!addonMonitorSnapshot) { toast('Ainda não há dados para copiar'); return; }
+    copyText(JSON.stringify(sanitizeAddonSnapshot(addonMonitorSnapshot), null, 2), 'JSON do monitor copiado!');
+  }
+
+  function clearAddonMonitorHistory() {
+    if (!confirm('Limpar somente o histórico local de eventos deste painel? Nenhum torrent, arquivo ou sessão será alterado.')) return;
+    addonMonitorEvents = [];
+    store.set('addonDiagHistory', []);
+    renderAddonMonitorEvents();
+    toast('Histórico local limpo');
+  }
+
+  function toggleAddonMonitorAuto() {
+    addonMonitorAutoRefresh = !addonMonitorAutoRefresh;
+    const btn = $('#addonMonitorAuto');
+    if (btn) btn.textContent = addonMonitorAutoRefresh ? 'Auto: ligado' : 'Auto: pausado';
+    toast(addonMonitorAutoRefresh ? 'Atualização automática ativada' : 'Atualização automática pausada');
+    if (addonMonitorAutoRefresh) refreshAddonActivity();
+  }
+
+  function renderAddonMonitor(r) {
+    const task = findAddonActiveTask(r);
+    const pd = task && task.pieceDiagnostics;
+    const diagnosis = diagnoseAddonActivity(r, task);
+    const set = (id, value) => { const node = $('#' + id); if (node) node.textContent = value == null || value === '' ? '—' : String(value); };
+    set('addonMonitorHeadline', diagnosis.title);
+    set('addonMonitorDiagnosis', diagnosis.reason);
+    const badge = $('#addonMonitorBadge');
+    if (badge) {
+      badge.className = 'nxm-chip ' + diagnosis.level;
+      badge.textContent = diagnosis.level === 'success' ? 'FUNCIONANDO'
+        : diagnosis.level === 'bad' ? 'FALHA DETECTADA'
+        : diagnosis.level === 'warn' ? 'ATENÇÃO' : 'AGUARDANDO';
+    }
+    set('addonMonitorFile', (task && task.name) || r.lastFile || 'Nenhum arquivo selecionado');
+    set('addonMonitorHash', task && task.hash ? 'InfoHash ' + task.hash : r.lastHash ? 'InfoHash ' + r.lastHash : 'Aguardando InfoHash');
+    set('addonMetricContiguous', fmtSize(r.contiguousBytes || 0));
+    set('addonMetricSpeed', fmtRate(task && task.speed || r.torrentSpeed || 0));
+    set('addonMetricSwarm', (task ? task.peers || 0 : r.torrentPeers || 0) + ' / ' + (task ? task.seeds || 0 : r.torrentSeeds || 0));
+    set('addonMetricFfmpeg', fmtSize(r.ffmpegOutputBytes || 0));
+    set('addonMetricTv', fmtSize(r.hlsHttpBytesSent || r.bytesSentThisRequest || 0));
+    set('addonMetricAhead', fmtSize(r.ffmpegAheadBytes || 0) + ' / ' + fmtSize(r.ffmpegAheadLimitBytes || 0));
+
+    const metadataFailed = /metadados?.{0,30}n[aã]o chegaram|metadata.{0,20}timeout/i.test(String(r.lastError || ''));
+    const latestHlsAt = Number(r.lastHlsRequestAt || 0);
+    const latestPlaybackAt = Number(r.lastRequestAt || 0);
+    const hlsStatusBelongsToAttempt = latestHlsAt > 0 && (!latestPlaybackAt || latestHlsAt >= latestPlaybackAt);
+    const sessionSegmentAt = Number(r.hlsSessionLastSegmentAt || 0);
+    const sessionSegmentResponseAt = Number(r.hlsSessionLastSegmentResponseAt || 0);
+    const sessionSegmentStatus = Number(r.hlsSessionLastSegmentStatus || 0);
+    const sessionSegmentBytes = Number(r.hlsSessionLastSegmentBytes || 0);
+    const sessionSegmentName = String(r.hlsSessionLastSegmentName || '');
+    const sessionSegmentAge = sessionSegmentAt ? Date.now() - sessionSegmentAt : -1;
+    const sessionPlaylistAt = Number(r.hlsSessionLastPlaylistAt || 0);
+    const playlistIsRecent = sessionPlaylistAt > 0 && Date.now() - sessionPlaylistAt < 15000;
+    const segmentIsRecent = sessionSegmentAge >= 0 && sessionSegmentAge < 12000
+      && sessionSegmentResponseAt >= sessionSegmentAt
+      && Date.now() - sessionSegmentResponseAt < 12000
+      && (sessionSegmentStatus === 200 || sessionSegmentStatus === 206)
+      && sessionSegmentBytes > 0;
+    const stages = [
+      addonMonitorStage('Pedido', r.lastRequestAt ? 'ok' : 'wait', r.lastRequestAt ? 'Nuvio alcançou o celular' : 'Sem requisição'),
+      addonMonitorStage('Metadados', metadataFailed ? 'bad' : task && !task.awaitingSelection ? 'ok' : 'wait',
+        metadataFailed ? 'Timeout / swarm' : task && !task.awaitingSelection ? 'Torrent identificado' : 'Aguardando torrent'),
+      addonMonitorStage('Peça inicial', pd && pd.firstPieceHave ? 'ok'
+        : pd && Number(pd.firstPieceAvailabilityPeers) === 0 && Number(task && task.seeds || 0) === 0 ? 'bad'
+        : task ? 'warn' : 'wait',
+        pd ? (pd.firstPieceHave ? 'Verificada #' + pd.firstPiece : 'Faltando #' + pd.firstPiece) : 'Sem diagnóstico'),
+      addonMonitorStage('FFmpeg', Number(r.ffmpegInputBytes || 0) > 0 && Number(r.ffmpegOutputBytes || 0) > 0 ? 'ok'
+        : r.hlsProcessAlive ? 'wait' : Number(r.ffmpegExitCode) >= 0 && Number(r.ffmpegExitCode) !== 0 ? 'bad' : 'wait',
+        Number(r.ffmpegInputBytes || 0) > 0 ? fmtSize(r.ffmpegInputBytes) + ' lidos' : r.ffmpegState || 'Aguardando'),
+      addonMonitorStage('HLS', Number(r.hlsSegments || 0) > 0 ? 'ok'
+        : hlsStatusBelongsToAttempt && Number(r.lastHlsResponseStatus || 0) === 503 ? 'warn' : 'wait',
+        (r.hlsSegments || 0) + ' segmentos gerados'),
+      addonMonitorStage('TV / LG', segmentIsRecent ? 'ok'
+        : Number(r.hlsSessionSegmentRequests || 0) > 0 && sessionSegmentAge >= 12000 ? 'bad'
+        : playlistIsRecent ? 'warn' : 'wait',
+        segmentIsRecent
+          ? (sessionSegmentName || 'Segmento') + ' · ' + fmtSize(sessionSegmentBytes) + ' entregue agora'
+          : sessionSegmentAt > 0
+            ? 'Último ' + (sessionSegmentName || 'segmento') + ' há ' + Math.max(0, Math.round(sessionSegmentAge / 1000)) + ' s · HTTP ' + (sessionSegmentStatus || '—')
+            : playlistIsRecent ? 'Playlist consultada; sem pedido de segmento' : 'Sem segmento recente')
+    ];
+    fill($('#addonMonitorFlow'), ...stages);
+    set('addonMonitorFlowHint', 'Etapa mais recente: ' + (diagnosis.level === 'success' ? 'entrega' : diagnosis.title));
+    set('addonMonitorUpdated', 'Última leitura: ' + new Date().toLocaleTimeString()
+      + ' · ' + (addonMonitorAutoRefresh ? 'atualização automática ativa (2 s)' : 'atualização automática pausada'));
+
+    renderAddonMonitorDetails(r, task, diagnosis);
+    renderAddonMonitorEvents();
+    const raw = $('#addonMonitorRaw');
+    if (raw) raw.textContent = JSON.stringify(sanitizeAddonSnapshot(r), null, 2);
+    const auto = $('#addonMonitorAuto');
+    if (auto) auto.textContent = addonMonitorAutoRefresh ? 'Auto: ligado' : 'Auto: pausado';
+  }
+
+  async function refreshAddonActivity() {
+    const root = $('#addonMonitorRoot');
+    if (!root) return;
+    try {
+      const r = await api('addon/activity');
+      addonMonitorSnapshot = r;
+      addonMonitorLastPollError = '';
+      recordAddonMonitorEvents(r);
+      renderAddonMonitor(r);
+    } catch (e) {
+      if (String(e.message || e) !== addonMonitorLastPollError) {
+        addonMonitorAddEvent('error', 'Falha ao consultar o monitor', String(e.message || e));
+        addonMonitorLastPollError = String(e.message || e);
+      }
+      const title = $('#addonMonitorHeadline');
+      const desc = $('#addonMonitorDiagnosis');
+      const badge = $('#addonMonitorBadge');
+      if (title) title.textContent = 'Sem comunicação com o NexShare';
+      if (desc) desc.textContent = String(e.message || e) + '. Os dados da última leitura permanecem disponíveis na gaveta e no relatório.';
+      if (badge) { badge.className = 'nxm-chip bad'; badge.textContent = 'API INDISPONÍVEL'; }
+      renderAddonMonitorEvents();
+    }
+  }
+
 
   function copyText(text, msg) {
     if (!text) { toast('Nada para copiar'); return; }
@@ -4328,8 +5417,12 @@ ${t.name}`,
 
   refreshActive();
   st.timer = setInterval(() => { if (st.tab === 'stream') refreshActive(); }, 2500);
+  refreshAddonActivity();
+  const addonActivityTimer = setInterval(() => {
+    if (st.tab === 'addon' && addonMonitorAutoRefresh) refreshAddonActivity();
+  }, 2000);
   switchTab('guide');
-  return { destroy() { clearInterval(st.timer); }, handle(arg) { if (arg && arg.magnet) openApp('torrents', { add: arg.magnet }); } };
+  return { destroy() { clearInterval(st.timer); clearInterval(addonActivityTimer); }, handle(arg) { if (arg && arg.magnet) openApp('torrents', { add: arg.magnet }); } };
 }
 
 // ---------------------------------------------------------------- auth & boot
@@ -4376,12 +5469,573 @@ $('#loginForm').addEventListener('submit', async e => {
   }
 });
 
+
+function PlaybackCenter(body, win) {
+  const style = document.createElement('style');
+  style.textContent = [
+    '.nxplay{height:100%;min-height:0;width:100%;display:block;overflow-x:hidden;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;background:linear-gradient(145deg,#0b1420,#102236 58%,#0b1724);color:#e7f0f8;border:0;border-radius:0;box-shadow:none;touch-action:pan-y}',
+    '.nxplay *{box-sizing:border-box}',
+    '.nxplay-head{padding:18px 20px;border-bottom:1px solid #263c50;display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;background:rgba(13,29,44,.9)}',
+    '.nxplay-kicker{font-size:10px;letter-spacing:1.6px;color:#7fa9ca;font-weight:800}',
+    '.nxplay-title{font-size:22px;font-weight:850;margin-top:5px;color:#f4f8fc}',
+    '.nxplay-sub{font-size:12px;color:#9fb3c5;margin-top:5px;line-height:1.5}',
+    '.nxplay-actions{display:flex;gap:7px;flex-wrap:wrap}',
+    '.nxplay-btn{border:1px solid #35536d;background:#1b3044;color:#e2edf6;padding:9px 12px;border-radius:10px;font-size:11px;font-weight:800;cursor:pointer}',
+    '.nxplay-btn.primary{background:#16776d;border-color:#238f82;color:#fff}',
+    '.nxplay-btn:disabled{opacity:.45;cursor:default}',
+    '.nxplay-tabs{display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid #263c50;overflow-x:auto;overflow-y:hidden;background:#0d1b29;flex-wrap:wrap}',
+    '.nxplay-tab{border:1px solid transparent;background:transparent;color:#9fb2c5;border-radius:9px;padding:9px 12px;font-size:11px;font-weight:800;white-space:nowrap;cursor:pointer}',
+    '.nxplay-tab.active{border-color:#315a72;background:#18334a;color:#f3f8fc}',
+    '.nxplay-body{padding:16px;overflow:visible;min-height:0;overscroll-behavior:contain}',
+    '.nxplay-status{padding:15px 16px;border:1px solid #38536a;border-radius:14px;background:#142b3e;margin-bottom:13px}',
+    '.nxplay-status.warn{border-color:#87642a;background:#322915}.nxplay-status.bad{border-color:#82364b;background:#351923}.nxplay-status.ok{border-color:#266a55;background:#103229}.nxplay-status.info{border-color:#315a72;background:#142c41}',
+    '.nxplay-status-title{font-size:17px;font-weight:850;color:#f7fbff}.nxplay-status-reason{font-size:12px;color:#bfd0de;line-height:1.55;margin-top:7px}.nxplay-status-next{font-size:11px;color:#91b6ce;margin-top:8px;line-height:1.5}',
+    '.nxplay-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:13px}',
+    '.nxplay-card{min-width:0;border:1px solid #29445b;border-radius:13px;padding:12px;background:#122537}',
+    '.nxplay-label{font-size:10px;letter-spacing:.5px;color:#8ea9be;font-weight:800;text-transform:uppercase}',
+    '.nxplay-value{font-size:19px;font-weight:850;color:#f3f8fc;margin-top:7px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}',
+    '.nxplay-hint{font-size:10px;color:#7895ac;margin-top:4px;line-height:1.4}',
+    '.nxplay-panel{border:1px solid #294258;border-radius:13px;background:#102235;margin-bottom:12px;overflow:hidden}',
+    '.nxplay-panel-head{padding:11px 13px;border-bottom:1px solid #294258;color:#d9e8f3;font-size:11px;font-weight:850;letter-spacing:.6px;text-transform:uppercase}',
+    '.nxplay-panel-body{padding:12px 13px}',
+    '.nxplay-kv{display:grid;grid-template-columns:minmax(105px, .8fr) minmax(0,1.5fr);gap:10px;padding:8px 0;border-bottom:1px solid rgba(48,72,94,.6);font-size:11px}',
+    '.nxplay-kv:last-child{border-bottom:0}.nxplay-k{color:#8ca7bb}.nxplay-v{color:#e4edf5;overflow-wrap:anywhere;white-space:pre-wrap}.nxplay-mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px}',
+    '.nxplay-piece{display:grid;grid-template-columns:48px 1fr 1fr;gap:8px;padding:8px 6px;border-bottom:1px solid #263d50;font-size:10px;color:#cbd9e5}.nxplay-piece.head{color:#7f9bb2;font-weight:850}',
+    '.nxplay-event{padding:11px 0;border-bottom:1px solid #263d50}.nxplay-event:last-child{border-bottom:0}.nxplay-event-title{font-size:11px;font-weight:800;color:#e8f1f8}.nxplay-event-detail{font-size:10px;color:#8ea8bb;margin-top:4px;line-height:1.5;overflow-wrap:anywhere}.nxplay-event-time{font-size:9px;color:#6e8ba3;margin-top:3px}',
+    '.nxplay-raw{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;background:#07111b;border:1px solid #2a4156;color:#b8d2e5;padding:12px;border-radius:10px;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}',
+    '.nxplay-foot{font-size:10px;color:#819bb0;margin-top:12px;line-height:1.5}',
+    '@media(max-width:700px){.nxplay{height:100%;min-height:0}.nxplay-head{padding:14px}.nxplay-title{font-size:19px}.nxplay-body{padding:11px}.nxplay-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.nxplay-value{font-size:16px}.nxplay-kv{grid-template-columns:1fr;gap:3px}.nxplay-piece{grid-template-columns:38px 1fr 1fr;font-size:9px}}'
+  ].join('\n');
+  const root = el('div', { class: 'nxplay' });
+  let snapshot = null;
+  let task = null;
+  let activeTab = 'Resumo';
+  let automatic = true;
+  let events = [];
+  let previous = null;
+  let timer = null;
+  let loading = false;
+
+  function addEvent(title, detail, level) {
+    events.push({ at: Date.now(), title: title, detail: detail || '', level: level || 'info' });
+    if (events.length > 100) events = events.slice(-100);
+  }
+  function findTask(r) {
+    const hash = String(r.lastHash || '').toLowerCase();
+    const rows = r.tasks || [];
+    return rows.find(x => String(x.hash || '').toLowerCase() === hash)
+      || rows.find(x => x.fromAddon && x.ephemeral)
+      || null;
+  }
+  function diagnose(r, t) {
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : null;
+    const ff = String(r.ffmpegState || '');
+    const hlsAt = Number(r.lastHlsRequestAt || 0);
+    const hlsIdle = hlsAt ? Date.now() - hlsAt : -1;
+    const sent = Number(r.hlsHttpBytesSent || r.bytesSentTotal || 0);
+    const latestPlaybackAt = Number(r.lastRequestAt || 0);
+    const status = hlsAt >= latestPlaybackAt ? Number(r.lastHlsResponseStatus || 0) : 0;
+    const sessionPlaylistAt = Number(r.hlsSessionLastPlaylistAt || 0);
+    const sessionPlaylistIdle = sessionPlaylistAt ? Date.now() - sessionPlaylistAt : -1;
+    const sessionSegmentAt = Number(r.hlsSessionLastSegmentAt || 0);
+    const sessionSegmentResponseAt = Number(r.hlsSessionLastSegmentResponseAt || 0);
+    const sessionSegmentCount = Number(r.hlsSessionSegmentRequests || 0);
+    const sessionSegmentStatus = Number(r.hlsSessionLastSegmentStatus || 0);
+    const sessionSegmentBytes = Number(r.hlsSessionLastSegmentBytes || 0);
+    const sessionSegmentName = String(r.hlsSessionLastSegmentName || '');
+    const sessionSegmentIdle = sessionSegmentAt ? Date.now() - sessionSegmentAt : -1;
+    const ahead = Number(r.ffmpegAheadBytes || 0);
+    const aheadLimit = Number(r.ffmpegAheadLimitBytes || 0);
+    const playlistRecentlyPolled = sessionPlaylistAt > 0 && sessionPlaylistIdle < 15000;
+    const segmentRecentlyDelivered = sessionSegmentAt > 0
+      && sessionSegmentIdle >= 0 && sessionSegmentIdle < 12000
+      && sessionSegmentResponseAt >= sessionSegmentAt
+      && Date.now() - sessionSegmentResponseAt < 12000
+      && (sessionSegmentStatus === 200 || sessionSegmentStatus === 206)
+      && sessionSegmentBytes > 0;
+    if (!r.lastHash) return {
+      level: 'info', title: 'Aguardando uma reprodução',
+      reason: 'Ainda não há uma fonte ativa registrada pelo addon.',
+      next: 'Abra uma fonte no Nuvio. O painel vai separar torrent, FFmpeg, playlist e pedidos reais da TV.'
+    };
+    if (pd && pd.firstPieceHave === false) {
+      const finished = Number(pd.firstPieceBlocksFinished || 0);
+      const requested = Number(pd.firstPieceBlocksRequested || 0);
+      const total = Number(pd.firstPieceBlocksInPiece || 0);
+      return {
+        level: 'warn',
+        title: finished > 0 ? 'Primeira peça ainda está incompleta' : 'Primeira peça ainda não foi recebida',
+        reason: 'Peça #' + pd.firstPiece + ': ' + finished + ' blocos concluídos, ' + requested
+          + ' solicitados' + (total ? ', de ' + total : '') + '. Sem a verificação final da peça, o leitor não pode avançar com segurança.',
+        next: 'A prioridade máxima já foi aplicada. Se os blocos solicitados não avançarem, o gargalo está no envio dos peers, não no FFmpeg.'
+      };
+    }
+    if (status >= 400) return {
+      level: 'bad', title: 'A última resposta HLS falhou',
+      reason: 'O último recurso respondeu HTTP ' + status + ' (' + (r.lastHlsRequest || 'recurso HLS') + ').',
+      next: 'Veja a aba HLS e o histórico para distinguir playlist, token, sessão ou segmento.'
+    };
+    if (r.hlsProcessAlive && sessionSegmentCount > 0 && sessionSegmentIdle >= 12000) {
+      const idleSeconds = Math.round(sessionSegmentIdle / 1000);
+      const bufferNearLimit = aheadLimit > 0 && ahead >= aheadLimit * 0.85;
+      return {
+        level: sessionSegmentIdle >= 30000 ? 'bad' : 'warn',
+        title: bufferNearLimit
+          ? 'A LG parou de pedir segmentos; buffer HLS atingiu o limite'
+          : 'A LG parou de solicitar novos segmentos HLS',
+        reason: 'O último segmento solicitado foi ' + (sessionSegmentName || 'desconhecido')
+          + ', há ' + idleSeconds + ' s; resposta HTTP ' + (sessionSegmentStatus || 'sem resposta')
+          + '. ' + (playlistRecentlyPolled
+            ? 'A TV continuou consultando a playlist, mas não pediu novos segmentos. '
+            : 'Também não há consulta recente da playlist. ')
+          + (bufferNearLimit
+            ? 'O FFmpeg está com ' + fmtSize(ahead) + ' de ' + fmtSize(aheadLimit)
+              + ' à frente e pausou a leitura para não acumular mais cache. '
+            : 'O FFmpeg continua ativo, mas o consumo de segmentos está parado. ')
+          + 'Os bytes antigos enviados não comprovam reprodução atual.',
+        next: 'Não aumente o buffer para tentar corrigir isso. Feche a reprodução na LG, abra a fonte novamente e compare a nova sessão. Se repetir, o próximo foco é a compatibilidade/decodificação HLS do GStreamer.'
+      };
+    }
+    if (r.hlsProcessAlive && sessionSegmentCount === 0 && playlistRecentlyPolled) return {
+      level: 'warn', title: 'A LG consulta a playlist, mas ainda não pediu segmentos',
+      reason: 'O manifesto HLS está sendo entregue, porém a sessão ainda não registra nenhum pedido de arquivo .ts. HTTP 200 da playlist não significa que o vídeo chegou à TV.',
+      next: 'Confira a URL absoluta dos segmentos e o primeiro pedido de mídia na aba HLS / TV.'
+    };
+    if (r.hlsProcessAlive && /aguardando peças contíguas/i.test(ff)) return {
+      level: 'warn', title: 'FFmpeg está esperando dados contínuos',
+      reason: ff + '.',
+      next: 'Confira a primeira peça e os blocos pendentes na aba Torrent.'
+    };
+    if (r.hlsProcessAlive && segmentRecentlyDelivered) return {
+      level: 'info', title: 'Segmento HLS entregue recentemente',
+      reason: 'A TV solicitou ' + (sessionSegmentName || 'um segmento HLS')
+        + ' e recebeu ' + fmtSize(sessionSegmentBytes) + ' com HTTP ' + sessionSegmentStatus
+        + ' há poucos segundos. Isso confirma entrega recente de mídia, mas ainda não prova que o decodificador exibiu imagem e áudio.',
+      next: 'Observe se o nome do último segmento continua avançando e se a LG mantém imagem e áudio.'
+    };
+    if (r.hlsProcessAlive && sessionSegmentAt > 0 && sessionSegmentIdle < 12000
+        && sessionSegmentResponseAt < sessionSegmentAt) return {
+      level: 'info', title: 'A LG pediu um segmento; resposta ainda pendente',
+      reason: 'O último pedido foi ' + (sessionSegmentName || 'um segmento HLS')
+        + '. O NexShare ainda não registrou a conclusão da resposta.',
+      next: 'Aguarde o resultado HTTP desse segmento; não considere apenas a playlist como reprodução.'
+    };
+    const addonRequestAge = Number(r.lastAddonRequestAgeMs || 0);
+    const addonStageAge = Number(r.lastAddonRequestStageAgeMs || 0);
+    if (r.lastAddonRequestInFlight && addonRequestAge >= 30000) return {
+      level: 'bad', title: 'Pedido do addon preso durante a resolução',
+      reason: 'A solicitação está em andamento há ' + Math.round(addonRequestAge / 1000)
+        + ' s. Última etapa: "' + (r.lastAddonRequestStage || 'não informada') + '", sem avanço há '
+        + Math.round(addonStageAge / 1000) + ' s. Isso permite localizar se travou no torrent, metadados, seleção do arquivo ou inicialização HLS.',
+      next: 'Copie o relatório completo. Não aumente o buffer: o problema está antes da entrega contínua da playlist.'
+    };
+    return {
+      level: 'warn', title: 'Há atividade, mas a reprodução ainda não foi comprovada',
+      reason: 'O servidor registrou dados ou processos ativos, porém não há evidência suficiente de que a LG esteja exibindo o vídeo e reproduzindo o áudio.',
+      next: 'Compare o estado do torrent, FFmpeg, pedidos HLS e horários no restante do painel.'
+    };
+  }
+  function record(r, t) {
+    const hash = String(r.lastHash || '');
+    const hlsAt = Number(r.lastHlsRequestAt || 0);
+    const ff = String(r.ffmpegState || '');
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : {};
+    if (!previous) {
+      addEvent('Monitor conectado', 'Primeiro snapshot consultado.', 'info');
+      if (hash) addEvent('Fonte ativa', 'InfoHash: ' + hash, 'info');
+    } else {
+      if (hash && hash !== previous.hash) addEvent('Nova fonte recebida', 'InfoHash: ' + hash, 'info');
+      if (hlsAt && hlsAt !== previous.hlsAt) {
+        const resource = String(r.lastHlsRequestPath || r.lastHlsRequest || '');
+        const label = String(r.lastHlsRequest || 'Recurso HLS');
+        const code = Number(r.lastHlsResponseStatus || 0);
+        const isSegmentRequest = /seg\d+\.ts/i.test(resource + ' ' + label);
+        const isPlaylistRequest = /playlist|index\.m3u8/i.test(resource + ' ' + label);
+        const eventTitle = isSegmentRequest ? 'A TV pediu um segmento HLS'
+          : isPlaylistRequest ? 'A TV atualizou a playlist HLS' : 'Novo pedido HLS';
+        const eventLevel = code >= 400 ? 'warning' : isSegmentRequest ? 'success' : 'info';
+        addEvent(eventTitle, label + ' · HTTP ' + (code || '?'), eventLevel);
+      }
+      if (ff && ff !== previous.ff) addEvent('Estado do FFmpeg alterado', ff, /erro|falha/i.test(ff) ? 'error' : 'info');
+      const blocks = Number(pd.firstPieceBlocksFinished || 0);
+      if (blocks !== previous.blocks) addEvent('Progresso dos blocos da primeira peça', blocks + ' concluídos · ' + Number(pd.firstPieceBlocksRequested || 0) + ' solicitados', blocks > previous.blocks ? 'success' : 'warning');
+      if (pd.firstPieceHave && !previous.firstHave) addEvent('Primeira peça verificada', 'O início do arquivo está liberado para leitura.', 'success');
+    }
+    previous = {
+      hash: hash, hlsAt: hlsAt, ff: ff,
+      blocks: Number(pd.firstPieceBlocksFinished || 0),
+      firstHave: !!pd.firstPieceHave
+    };
+  }
+  function metric(label, value, hint) {
+    return el('div', { class: 'nxplay-card' },
+      el('div', { class: 'nxplay-label', text: label }),
+      el('div', { class: 'nxplay-value', text: value }),
+      el('div', { class: 'nxplay-hint', text: hint || '' })
+    );
+  }
+  function panel(title, children) {
+    return el('section', { class: 'nxplay-panel' },
+      el('div', { class: 'nxplay-panel-head', text: title }),
+      el('div', { class: 'nxplay-panel-body' }, ...children)
+    );
+  }
+  function kv(label, value, mono) {
+    return el('div', { class: 'nxplay-kv' },
+      el('div', { class: 'nxplay-k', text: label }),
+      el('div', { class: 'nxplay-v' + (mono ? ' nxplay-mono' : ''), text: value == null || value === '' ? '—' : String(value) })
+    );
+  }
+  function overviewContent(r, t, d) {
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : {};
+    const file = r.lastFile || (t && t.name) || 'Nenhum arquivo identificado';
+    return [
+      el('div', { class: 'nxplay-status ' + d.level },
+        el('div', { class: 'nxplay-status-title', text: d.title }),
+        el('div', { class: 'nxplay-status-reason', text: d.reason }),
+        el('div', { class: 'nxplay-status-next', text: d.next })
+      ),
+      el('div', { class: 'nxplay-panel' },
+        el('div', { class: 'nxplay-panel-head', text: 'FONTE ATUAL' }),
+        el('div', { class: 'nxplay-panel-body' },
+          kv('Arquivo', file),
+          kv('InfoHash', r.lastHash || '—', true),
+          kv('Estado do torrent', r.taskStatus || (t && t.status) || '—'),
+          kv('Sessão HLS', r.hlsSession || '—', true)
+        )
+      ),
+      el('div', { class: 'nxplay-grid' },
+        metric('Torrent', fmtSize(r.fileBytes || 0), 'Dados recebidos no arquivo'),
+        metric('Contínuo', fmtSize(r.contiguousBytes || 0), 'Bytes válidos desde o início'),
+        metric('Primeira peça', pd.firstPieceHave ? 'Completa' : 'Pendente', 'Peça #' + (pd.firstPiece == null ? '—' : pd.firstPiece)),
+        metric('Blocos da peça', Number(pd.firstPieceBlocksFinished || 0) + ' / ' + Number(pd.firstPieceBlocksInPiece || 0), Number(pd.firstPieceBlocksRequested || 0) + ' solicitados'),
+        metric('FFmpeg', fmtSize(r.ffmpegInputBytes || 0), 'Dados lidos pelo conversor'),
+        metric('HLS → TV', fmtSize(r.hlsHttpBytesSent || r.bytesSentTotal || 0), 'Bytes enviados por HTTP')
+      )
+    ];
+  }
+  function torrentContent(r, t) {
+    const pd = t && t.pieceDiagnostics ? t.pieceDiagnostics : {};
+    const rows = [
+      kv('InfoHash', r.lastHash, true),
+      kv('Arquivo selecionado', r.lastFile),
+      kv('Status do torrent', r.taskStatus || (t && t.status)),
+      kv('Download / velocidade', fmtSize(r.fileBytes || 0) + ' · ' + fmtRate(t && t.speed)),
+      kv('Peers / seeds', (t && t.peers || 0) + ' / ' + (t && t.seeds || 0)),
+      kv('Bytes contínuos', fmtSize(r.contiguousBytes || 0)),
+      kv('Estratégia de prioridade', pd.priorityStrategy),
+      kv('Primeira peça', '#' + (pd.firstPiece == null ? '—' : pd.firstPiece) + ' · ' + (pd.firstPieceHave ? 'completa' : 'incompleta')),
+      kv('Prioridade nativa', pd.firstPiecePriority),
+      kv('Disponibilidade', pd.firstPieceAvailabilityPeers),
+      kv('Blocos concluídos', pd.firstPieceBlocksFinished),
+      kv('Blocos gravando', pd.firstPieceBlocksWriting),
+      kv('Blocos solicitados', pd.firstPieceBlocksRequested),
+      kv('Fila de download', pd.downloadQueueEntries)
+    ];
+    const sample = Array.isArray(pd.sample) ? pd.sample : [];
+    const pieceRows = [el('div', { class: 'nxplay-piece head' },
+      el('span', { text: 'Peça' }), el('span', { text: 'Recebida / prioridade' }), el('span', { text: 'Blocos pendentes' }))];
+    sample.forEach(x => {
+      pieceRows.push(el('div', { class: 'nxplay-piece' },
+        el('span', { text: '#' + x.index }),
+        el('span', { text: (x.have ? 'Completa' : 'Faltando') + ' · ' + (x.priority || '—') }),
+        el('span', { text: x.blocksFinished + ' feitos · ' + x.blocksRequested + ' pedidos' })
+      ));
+    });
+    return [
+      panel('Estado nativo do torrent', rows),
+      panel('Amostra das peças iniciais', pieceRows),
+      el('div', { class: 'nxplay-foot', text: 'Peers anunciando uma peça não garantem que estejam enviando seus blocos. A peça só libera a leitura após a verificação final.' })
+    ];
+  }
+  function hlsContent(r) {
+    return [
+      el('div', { class: 'nxplay-grid' },
+        metric('Entrada FFmpeg', fmtSize(r.ffmpegInputBytes || 0), 'Bytes lidos'),
+        metric('Saída FFmpeg', fmtSize(r.ffmpegOutputBytes || 0), Number(r.hlsSegments || 0) + ' segmentos gerados'),
+        metric('Buffer à frente', fmtSize(r.ffmpegAheadBytes || 0), 'Limite ' + fmtSize(r.ffmpegAheadLimitBytes || 0)),
+        metric('Entregue por HLS', fmtSize(r.hlsHttpBytesSent || r.bytesSentTotal || 0), 'Tráfego HTTP acumulado'),
+        metric('Pedidos de segmentos', r.hlsSessionSegmentRequests || 0, 'Contador da sessão HLS atual'),
+        metric('Última resposta HTTP', r.lastHlsResponseStatus || '—', r.lastHlsRequest || 'Sem recurso registrado')
+      ),
+      panel('Diagnóstico do FFmpeg', [
+        kv('Processo ativo', r.hlsProcessAlive ? 'Sim' : 'Não'),
+        kv('Estado', r.ffmpegState),
+        kv('Código de saída', r.ffmpegExitCode),
+        kv('Erro / stderr', r.ffmpegError),
+        kv('Bytes nesta tentativa', fmtSize(r.bytesSentThisRequest || 0))
+      ]),
+      panel('Atividade real desta sessão HLS', [
+        kv('Pedidos de manifesto', r.hlsSessionPlaylistRequests || 0),
+        kv('Último manifesto', r.hlsSessionLastPlaylistAt ? new Date(r.hlsSessionLastPlaylistAt).toLocaleTimeString() : '—'),
+        kv('Segmentos solicitados', r.hlsSessionSegmentRequests || 0),
+        kv('Último segmento', (r.hlsSessionLastSegmentName || '—') + ' · HTTP ' + (r.hlsSessionLastSegmentStatus || '—')),
+        kv('Último segmento solicitado', r.hlsSessionLastSegmentAt ? new Date(r.hlsSessionLastSegmentAt).toLocaleTimeString() : '—'),
+        kv('Bytes do último segmento', fmtSize(r.hlsSessionLastSegmentBytes || 0)),
+        kv('Janela anunciada', (r.hlsSessionPlaylistFirstSegment >= 0 ? r.hlsSessionPlaylistFirstSegment : '—') + ' → ' + (r.hlsSessionPlaylistLastSegment >= 0 ? r.hlsSessionPlaylistLastSegment : '—') + ' · ' + (r.hlsSessionPlaylistSegmentCount || 0) + ' segmentos')
+      ]),
+      panel('Cliente e playlist', [
+        kv('User-Agent', r.lastHlsUserAgent, true),
+        kv('Caminho solicitado', r.lastHlsRequestPath, true),
+        kv('Playlist anunciada', (r.lastHlsPlaylistSegmentCount || 0) + ' segmentos · ' + fmtSize(r.lastHlsPlaylistBytes || 0)),
+        kv('Primeiro segmento', r.lastHlsPlaylistFirstSegmentUrl, true),
+        kv('Última requisição', r.lastHlsRequest),
+        kv('Horário', r.lastHlsRequestAt ? new Date(r.lastHlsRequestAt).toLocaleString() : '—')
+      ])
+    ];
+  }
+  function eventContent() {
+    if (!events.length) return [el('div', { class: 'nxplay-panel-body', text: 'Ainda não há eventos registrados.' })];
+    return [panel('Linha do tempo local', events.slice().reverse().map(e =>
+      el('div', { class: 'nxplay-event' },
+        el('div', { class: 'nxplay-event-title', text: e.title }),
+        el('div', { class: 'nxplay-event-detail', text: e.detail }),
+        el('div', { class: 'nxplay-event-time', text: new Date(e.at).toLocaleTimeString() })
+      )
+    ))];
+  }
+  function rawContent(r) {
+    const clean = JSON.parse(JSON.stringify(r || {}));
+    (clean.tasks || []).forEach(x => {
+      if (x.url) x.url = String(x.url).startsWith('magnet:')
+        ? '[magnet omitido; InfoHash preservado]' : '[URL omitida]';
+    });
+    return [el('pre', { class: 'nxplay-raw', text: JSON.stringify(clean, null, 2) })];
+  }
+  function render() {
+    const r = snapshot || {};
+    const t = task;
+    const d = diagnose(r, t);
+    const tabs = ['Resumo', 'Torrent', 'HLS / TV', 'Eventos', 'JSON'];
+    const nav = el('div', { class: 'nxplay-tabs' }, ...tabs.map(name =>
+      el('button', { class: 'nxplay-tab' + (activeTab === name ? ' active' : ''), onclick: () => { activeTab = name; render(); } }, name)
+    ));
+    const content = activeTab === 'Resumo' ? overviewContent(r, t, d)
+      : activeTab === 'Torrent' ? torrentContent(r, t)
+      : activeTab === 'HLS / TV' ? hlsContent(r)
+      : activeTab === 'Eventos' ? eventContent()
+      : rawContent(r);
+    root.replaceChildren(
+      el('div', { class: 'nxplay-head' },
+        el('div', null,
+          el('div', { class: 'nxplay-kicker', text: 'NEXSHARE / CENTRAL DE REPRODUÇÃO' }),
+          el('div', { class: 'nxplay-title', text: 'Diagnóstico da reprodução' }),
+          el('div', { class: 'nxplay-sub', text: 'Torrent, primeira peça, FFmpeg, playlist HLS e pedidos reais da TV em telas separadas.' })
+        ),
+        el('div', { class: 'nxplay-actions' },
+          el('button', { class: 'nxplay-btn', onclick: () => { automatic = !automatic; render(); } }, automatic ? 'Auto: ligado' : 'Auto: pausado'),
+          el('button', { class: 'nxplay-btn', onclick: refresh }, 'Atualizar'),
+          el('button', { class: 'nxplay-btn primary', onclick: copyReport, disabled: !snapshot }, 'Copiar relatório')
+        )
+      ),
+      nav,
+      el('div', { class: 'nxplay-body' }, ...content),
+      el('div', { style: { padding: '8px 16px', borderTop: '1px solid #263c50', color: '#7892a8', fontSize: '10px' },
+        text: 'Atualização: ' + (snapshot && snapshot.reportAt ? snapshot.reportAt : (snapshot ? 'agora' : 'aguardando')) + ' · Playlist e segmentos são medidos separadamente; somente segmento recente confirma entrega de mídia.' })
+    );
+  }
+  async function copyReport() {
+    const data = { application: 'NexShare', version: snapshot && snapshot.version,
+      reportGeneratedAt: new Date().toISOString(), diagnosis: diagnose(snapshot || {}, task),
+      recentEvents: events.slice(-100), snapshot: snapshot || {} };
+    (data.snapshot.tasks || []).forEach(x => {
+      if (x.url) x.url = String(x.url).startsWith('magnet:') ? '[magnet omitido; InfoHash preservado]' : '[URL omitida]';
+    });
+    const value = JSON.stringify(data, null, 2);
+    try {
+      if (!navigator.clipboard || !isSecureContext) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(value);
+      toast('Relatório completo copiado');
+    } catch {
+      dialog({ title: 'Relatório completo', input: value, cancel: false });
+    }
+  }
+  async function refresh() {
+    if (loading) return;
+    loading = true;
+    try {
+      const r = await api('addon/activity');
+      const t = findTask(r);
+      record(r, t);
+      snapshot = r;
+      task = t;
+      render();
+    } catch (e) {
+      if (!snapshot) root.replaceChildren(el('div', { class: 'nxplay-status bad' },
+        el('div', { class: 'nxplay-status-title', text: 'Não foi possível consultar o NexShare' }),
+        el('div', { class: 'nxplay-status-reason', text: String(e.message || e) })
+      ));
+    } finally { loading = false; }
+  }
+  body.append(style, root);
+  refresh();
+  timer = setInterval(() => { if (automatic) refresh(); }, 2000);
+  return { destroy() { clearInterval(timer); style.remove(); }, handle() { refresh(); } };
+}
+
+function TemporaryStorage(body, win) {
+  const style = document.createElement('style');
+  style.textContent = [
+    '.nxstore{height:100%;min-height:0;width:100%;display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;border:0;border-radius:0;background:#f7f9fc;color:#172536;box-shadow:none}',
+    '.nxstore *{box-sizing:border-box}',
+    '.nxstore-head{padding:18px 20px;background:#fff;border-bottom:1px solid #e3e9f0;display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}',
+    '.nxstore-kicker{font-size:10px;letter-spacing:1.4px;color:#66839e;font-weight:850}.nxstore-title{font-size:22px;font-weight:850;margin-top:5px}.nxstore-sub{font-size:12px;color:#66798d;margin-top:5px;line-height:1.5;max-width:650px}',
+    '.nxstore-actions{display:flex;gap:7px;flex-wrap:wrap}.nxstore-btn{border:1px solid #cbd7e2;border-radius:9px;padding:9px 12px;background:#fff;color:#284158;font-size:11px;font-weight:800;cursor:pointer}.nxstore-btn.primary{background:#176f68;border-color:#176f68;color:#fff}.nxstore-btn.danger{background:#a92e43;border-color:#a92e43;color:#fff}.nxstore-btn:disabled{opacity:.45;cursor:default}',
+    '.nxstore-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:12px 16px;background:#f0f4f8;border-bottom:1px solid #e1e8ef}',
+    '.nxstore-stat{background:#fff;border:1px solid #e0e7ee;border-radius:11px;padding:10px 12px}.nxstore-stat-label{font-size:10px;color:#687e91;font-weight:800;text-transform:uppercase}.nxstore-stat-value{font-size:18px;font-weight:850;margin-top:5px;font-variant-numeric:tabular-nums}.nxstore-stat-hint{font-size:10px;color:#8092a2;margin-top:3px}',
+    '.nxstore-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:11px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.nxstore-tools input,.nxstore-tools select{border:1px solid #ccd8e3;border-radius:9px;background:#fff;padding:9px 10px;font-size:12px;color:#21384d}.nxstore-tools input{flex:1;min-width:160px}',
+    '.nxstore-list{flex:none;min-height:0;overflow:visible;padding:11px 13px 18px}.nxstore-row{display:flex;align-items:center;gap:10px;padding:11px 10px;background:#fff;border:1px solid #e1e8ef;border-radius:11px;margin-bottom:7px;min-width:0}.nxstore-row.disabled{background:#f2f5f8;opacity:.75}.nxstore-check{width:18px;height:18px;flex:none}.nxstore-fileicon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#edf3f8;color:#42637d;font-size:17px;flex:none}.nxstore-main{min-width:0;flex:1}.nxstore-name{font-size:12px;font-weight:800;overflow-wrap:anywhere;color:#1a3044}.nxstore-path{font-size:10px;color:#8191a0;overflow-wrap:anywhere;margin-top:3px}.nxstore-reason{font-size:10px;color:#9b6b2a;margin-top:4px;line-height:1.4}.nxstore-size{font-size:11px;font-weight:800;color:#3b5368;white-space:nowrap}.nxstore-single-delete{padding:7px 9px;font-size:10px;flex:none}',
+    '.nxstore-empty{padding:42px 20px;text-align:center;color:#718397;font-size:13px}.nxstore-foot{padding:10px 16px;background:#fff;border-top:1px solid #e3e9f0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.nxstore-footnote{font-size:10px;color:#718398;line-height:1.4}',
+    '@media(max-width:700px){.nxstore{height:100%;min-height:0}.nxstore-head{padding:14px}.nxstore-title{font-size:19px}.nxstore-summary{grid-template-columns:repeat(2,minmax(0,1fr));padding:9px}.nxstore-tools{padding:9px}.nxstore-list{padding:8px}.nxstore-row{align-items:flex-start;gap:8px}.nxstore-main{min-width:0}.nxstore-name{font-size:12px}.nxstore-size{font-size:10px}.nxstore-single-delete{padding:8px 10px}}'
+  ].join('\n');
+  const root = el('div', { class: 'nxstore' });
+  let items = [];
+  let selected = new Set();
+  let query = '';
+  let category = 'all';
+  let summary = {};
+  let busy = false;
+  function kind(x) {
+    const c = String(x.category || '').toLowerCase();
+    if (c.includes('hls')) return 'hls';
+    if (c.includes('torrent') || c.includes('sessão')) return 'torrent';
+    return 'metadata';
+  }
+  function filtered() {
+    const q = query.toLowerCase();
+    return items.filter(x => (category === 'all' || kind(x) === category)
+      && (!q || (String(x.name || '') + ' ' + String(x.location || '') + ' ' + String(x.category || '')).toLowerCase().includes(q)));
+  }
+  function render() {
+    const visible = filtered();
+    const availableCount = Number(summary.deletableCount || 0);
+    const blockedCount = Number(summary.protectedCount || 0);
+    const selectedBytes = items.reduce((sum, x) => sum + (selected.has(x.id) ? Number(x.size || 0) : 0), 0);
+    const rows = visible.length ? visible.map(x => {
+      const type = kind(x);
+      const cb = el('input', { class: 'nxstore-check', type: 'checkbox', checked: selected.has(x.id),
+        disabled: !x.deletable, onchange: ev => {
+          if (ev.target.checked) selected.add(x.id); else selected.delete(x.id);
+          render();
+        } });
+      const icon = type === 'hls' ? '▤' : type === 'torrent' ? '◈' : '◇';
+      return el('div', { class: 'nxstore-row' + (x.deletable ? '' : ' disabled') },
+        cb,
+        el('div', { class: 'nxstore-fileicon', text: icon }),
+        el('div', { class: 'nxstore-main' },
+          el('div', { class: 'nxstore-name', text: x.name }),
+          el('div', { class: 'nxstore-path', text: x.category + ' · ' + x.location }),
+          !x.deletable ? el('div', { class: 'nxstore-reason', text: x.reason || 'Arquivo em uso' }) : null
+        ),
+        el('div', { class: 'nxstore-size', text: fmtSize(x.size || 0) }),
+        x.deletable ? el('button', {
+          class: 'nxstore-btn danger nxstore-single-delete',
+          disabled: busy,
+          title: 'Excluir somente este arquivo',
+          onclick: () => deleteOne(x)
+        }, 'Excluir') : null
+      );
+    }) : [el('div', { class: 'nxstore-empty', text: items.length ? 'Nenhum arquivo corresponde a esse filtro.' : 'Nenhum arquivo temporário encontrado. O armazenamento de reprodução está limpo.' })];
+
+    const actions = el('div', { class: 'nxstore-actions' },
+      el('button', { class: 'nxstore-btn', onclick: selectAvailable, disabled: availableCount === 0 }, 'Selecionar disponíveis'),
+      el('button', { class: 'nxstore-btn', onclick: () => { selected.clear(); render(); }, disabled: selected.size === 0 }, 'Limpar seleção'),
+      el('button', { class: 'nxstore-btn', onclick: load }, 'Atualizar')
+    );
+    root.replaceChildren(
+      el('div', { class: 'nxstore-head' },
+        el('div', null,
+          el('div', { class: 'nxstore-kicker', text: 'NEXSHARE / LIMPEZA SELETIVA' }),
+          el('div', { class: 'nxstore-title', text: 'Armazenamento temporário' }),
+          el('div', { class: 'nxstore-sub', text: 'Cada arquivo aparece separadamente. Sessões em uso ficam protegidas. Downloads normais e arquivos pessoais não entram nesta lista.' })
+        ), actions
+      ),
+      el('div', { class: 'nxstore-summary' },
+        el('div', { class: 'nxstore-stat' }, el('div', { class: 'nxstore-stat-label', text: 'Arquivos encontrados' }), el('div', { class: 'nxstore-stat-value', text: String(summary.count || 0) }), el('div', { class: 'nxstore-stat-hint', text: fmtSize(summary.totalBytes || 0) + ' no total' })),
+        el('div', { class: 'nxstore-stat' }, el('div', { class: 'nxstore-stat-label', text: 'Disponíveis para excluir' }), el('div', { class: 'nxstore-stat-value', text: String(availableCount) }), el('div', { class: 'nxstore-stat-hint', text: fmtSize(summary.deletableBytes || 0) + ' liberáveis' })),
+        el('div', { class: 'nxstore-stat' }, el('div', { class: 'nxstore-stat-label', text: 'Protegidos / em uso' }), el('div', { class: 'nxstore-stat-value', text: String(blockedCount) }), el('div', { class: 'nxstore-stat-hint', text: 'Não podem ser apagados agora' }))
+      ),
+      el('div', { class: 'nxstore-tools' },
+        el('input', { placeholder: 'Buscar pelo nome ou caminho…', value: query, oninput: ev => { query = ev.target.value; render(); } }),
+        el('select', { value: category, onchange: ev => { category = ev.target.value; render(); } },
+          el('option', { value: 'all', text: 'Todos os tipos' }),
+          el('option', { value: 'torrent', text: 'Arquivos de torrent' }),
+          el('option', { value: 'hls', text: 'Segmentos HLS' }),
+          el('option', { value: 'metadata', text: 'Metadados' })
+        )
+      ),
+      el('div', { class: 'nxstore-list' }, ...rows),
+      el('div', { class: 'nxstore-foot' },
+        el('div', { class: 'nxstore-footnote', text: selected.size + ' selecionado(s) · ' + fmtSize(selectedBytes) + ' · A exclusão de um arquivo de torrent encerra a sessão que o mantém aberto.' }),
+        el('button', { class: 'nxstore-btn danger', disabled: busy || selected.size === 0, onclick: deleteSelected }, busy ? 'Excluindo…' : 'Excluir selecionados')
+      )
+    );
+  }
+  function selectAvailable() {
+    selected.clear();
+    items.forEach(x => { if (x.deletable) selected.add(x.id); });
+    render();
+  }
+  async function load() {
+    if (busy) return;
+    try {
+      const r = await api('storage/temp/list');
+      items = r.items || [];
+      summary = r;
+      const valid = new Set(items.filter(x => x.deletable).map(x => x.id));
+      selected = new Set([...selected].filter(id => valid.has(id)));
+      render();
+    } catch (e) {
+      root.replaceChildren(el('div', { class: 'nxstore-empty', text: 'Falha ao listar temporários: ' + e.message }));
+    }
+  }
+  async function deleteOne(item) {
+    if (!item || !item.deletable || busy) return;
+    const extra = String(item.category || '').toLowerCase().includes('torrent')
+      ? ' A sessão temporária do torrent será encerrada; outros arquivos dela permanecerão no armazenamento.'
+      : '';
+    if (!confirm('Excluir somente este arquivo?\\n' + item.name + ' · ' + fmtSize(item.size || 0) + extra)) return;
+    busy = true; render();
+    try {
+      const r = await api('storage/temp/delete', null, { method: 'POST', body: JSON.stringify({ ids: [item.id] }) });
+      selected.delete(item.id);
+      toast((r.deleted || 0) + ' arquivo excluído · ' + fmtSize(r.freedBytes || 0) + ' liberados');
+      if (r.blocked) toast('O arquivo foi preservado porque ainda está em uso.', 5000);
+      await load();
+    } catch (e) {
+      toast('Falha ao excluir: ' + e.message, 6000);
+    } finally { busy = false; render(); }
+  }
+  async function deleteSelected() {
+    const ids = [...selected];
+    if (!ids.length) return;
+    const bytes = items.reduce((sum, x) => sum + (selected.has(x.id) ? Number(x.size || 0) : 0), 0);
+    if (!confirm('Excluir ' + ids.length + ' arquivo(s) temporário(s), liberando até ' + fmtSize(bytes) + '? Arquivos em uso não serão apagados.')) return;
+    busy = true; render();
+    try {
+      const r = await api('storage/temp/delete', null, { method: 'POST', body: JSON.stringify({ ids: ids }) });
+      selected.clear();
+      toast((r.deleted || 0) + ' arquivo(s) excluído(s) · ' + fmtSize(r.freedBytes || 0) + ' liberados');
+      busy = false;
+      await load();
+      if (r.blocked) toast(r.blocked + ' item(ns) foram preservados por estarem em uso', 5000);
+    } catch (e) {
+      toast('Falha ao excluir: ' + e.message, 6000);
+    } finally { busy = false; render(); }
+  }
+  body.append(style, root);
+  load();
+  return { destroy() { style.remove(); }, handle() { load(); } };
+}
+
 const APPS = {
   filestation: { id: 'filestation', name: 'File Station', ico: 'filestation', w: 980, h: 600, mount: FileStation },
   photos: { id: 'photos', name: 'Photos', ico: 'photos', w: 900, h: 600, mount: MediaApp('image') },
   videos: { id: 'videos', name: 'Video Station', ico: 'videos', w: 900, h: 600, mount: MediaApp('video') },
   music: { id: 'music', name: 'Audio Station', ico: 'music', w: 640, h: 560, mount: MediaApp('audio') },
   monitor: { id: 'monitor', name: 'Usage Monitor', ico: 'monitor', w: 980, h: 720, mount: ResourceMonitor },
+  playback: { id: 'playback', name: 'Central de reprodução', ico: 'monitor', w: 1080, h: 760, max: true, mount: PlaybackCenter },
+  storage: { id: 'storage', name: 'Armazenamento temporário', ico: 'filestation', w: 1080, h: 760, max: true, mount: TemporaryStorage },
   control: { id: 'control', name: 'Control Panel', ico: 'control', w: 620, h: 600, mount: ControlPanel },
   help: { id: 'help', name: 'NexShare Help', ico: 'help', w: 640, h: 560, mount: Help },
   download: { id: 'download', name: 'Download Station', ico: 'download', w: 960, h: 560, mount: DownloadStation },
@@ -4391,7 +6045,7 @@ const APPS = {
   player: { id: 'player', name: 'Media Player', ico: 'player', w: 1000, h: 600, mount: MediaPlayer },
   packagecenter: { id: 'packagecenter', name: 'Package Center', ico: 'packagecenter', w: 760, h: 580, mount: PackageCenter },
   terminal: { id: 'terminal', name: 'Terminal', ico: 'terminal', w: 820, h: 540, mount: Terminal, root: true },
-  screen: { id: 'screen', name: 'Screen Mirror', ico: 'screen', w: 520, h: 640, mount: ScreenMirror, root: true },
+  screen: { id: 'screen', name: 'Screen Mirror', ico: 'screen', w: 1100, h: 800, max: true, mount: ScreenMirror, root: true },
   wallpaper: { id: 'wallpaper', name: 'Wallpaper', ico: 'photos', w: 520, h: 640, mount: Wallpaper },
   remote: { id: 'remote', name: 'Remote Access', ico: 'remote', w: 660, h: 620, mount: RemoteAccess },
 };

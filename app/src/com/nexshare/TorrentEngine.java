@@ -1,11 +1,23 @@
 package com.nexshare;
 
 import android.content.Context;
+import android.os.Environment;
 import android.os.StatFs;
+import android.util.Log;
 
 import org.libtorrent4j.AddTorrentParams;
+import org.libtorrent4j.AlertListener;
+import org.libtorrent4j.AnnounceEntry;
 import org.libtorrent4j.FileStorage;
+import org.libtorrent4j.Vectors;
+import org.libtorrent4j.alerts.Alert;
+import org.libtorrent4j.alerts.AlertType;
+import org.libtorrent4j.alerts.HashFailedAlert;
+import org.libtorrent4j.alerts.PieceFinishedAlert;
+import org.libtorrent4j.alerts.SaveResumeDataAlert;
+import org.libtorrent4j.alerts.TorrentAlert;
 import org.libtorrent4j.Priority;
+import org.libtorrent4j.PartialPieceInfo;
 import org.libtorrent4j.SessionHandle;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
@@ -15,7 +27,9 @@ import org.libtorrent4j.TorrentFlags;
 import org.libtorrent4j.TorrentHandle;
 import org.libtorrent4j.TorrentInfo;
 import org.libtorrent4j.TorrentStatus;
+import org.libtorrent4j.swig.byte_vector;
 import org.libtorrent4j.swig.file_progress_flags_t;
+import org.libtorrent4j.swig.libtorrent;
 import org.libtorrent4j.swig.settings_pack;
 import org.libtorrent4j.swig.torrent_flags_t;
 
@@ -24,29 +38,45 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** BitTorrent downloads (magnet links and .torrent files) on top of libtorrent4j. */
 public class TorrentEngine {
 
     private final SessionManager session;
     private final File torrentDir;
+    // App-private files are deleted by Android when the isolated test APK is uninstalled.
+    // Keep a second copy of metainfo beside the user's NexShare downloads so completed
+    // torrents can be recognized and rechecked after a test-app reinstall.
+    private final File sharedTorrentDir;
+    private final Set<String> pendingMetadataSaves =
+        Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final ConcurrentHashMap<String, PieceEventHistory> pieceEventHistory =
+        new ConcurrentHashMap<>();
 
     public TorrentEngine(Context ctx) throws IOException {
         torrentDir = new File(ctx.getFilesDir(), "torrents");
         torrentDir.mkdirs();
+        sharedTorrentDir = new File(new File(Environment.getExternalStorageDirectory(),
+            "Download/NexShare"), ".nexshare/torrents");
+        try { sharedTorrentDir.mkdirs(); } catch (Throwable ignored) { }
         SettingsPack sp = new SettingsPack();
         // Phones usually have one Wi-Fi/5G link, not a desktop swarm. These values keep the
         // engine responsive while giving a single stream enough peers to fill that link.
-        sp.activeDownloads(6);
+        // Slightly widen swarm capacity for a selected UHD stream without unbounded mobile resource use.
+        sp.activeDownloads(8);
         sp.activeSeeds(4);
-        sp.activeLimit(16);
-        sp.activeTrackerLimit(50);
-        sp.activeDhtLimit(100);
-        sp.activeLsdLimit(50);
-        sp.connectionsLimit(400);
-        sp.maxPeerlistSize(1200);
-        sp.maxQueuedDiskBytes(32 * 1024 * 1024);
-        sp.sendBufferWatermark(512 * 1024);
+        sp.activeLimit(20);
+        sp.activeTrackerLimit(60);
+        sp.activeDhtLimit(120);
+        sp.activeLsdLimit(60);
+        sp.connectionsLimit(600);
+        sp.maxPeerlistSize(2000);
+        sp.maxQueuedDiskBytes(64 * 1024 * 1024);
+        sp.sendBufferWatermark(1024 * 1024);
         sp.setEnableDht(true);
         sp.setEnableLsd(true);
         sp.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true);
@@ -65,7 +95,115 @@ public class TorrentEngine {
         sp.setInteger(settings_pack.int_types.unchoke_slots_limit.swigValue(), 20);
         session = new SessionManager(false);
         session.start(new SessionParams(sp));
+        session.addListener(new AlertListener() {
+            @Override public int[] types() {
+                return new int[] {
+                    AlertType.METADATA_RECEIVED.swig(),
+                    AlertType.PIECE_FINISHED.swig(),
+                    AlertType.HASH_FAILED.swig(),
+                    AlertType.SAVE_RESUME_DATA.swig(),
+                    AlertType.SAVE_RESUME_DATA_FAILED.swig()
+                };
+            }
+
+            @Override public void alert(Alert<?> alert) {
+                try {
+                    if (alert.type() == AlertType.METADATA_RECEIVED) {
+                        TorrentHandle h = ((TorrentAlert<?>) alert).handle();
+                        if (h != null && h.isValid()) {
+                            String hash = h.infoHash().toHex();
+                            if (pendingMetadataSaves.add(hash)) {
+                                h.saveResumeData(TorrentHandle.SAVE_INFO_DICT);
+                            }
+                        }
+                    } else if (alert.type() == AlertType.PIECE_FINISHED) {
+                        PieceFinishedAlert a = (PieceFinishedAlert) alert;
+                        recordPieceEvent(a.handle(), "piece_finished", a.pieceIndex());
+                    } else if (alert.type() == AlertType.HASH_FAILED) {
+                        HashFailedAlert a = (HashFailedAlert) alert;
+                        recordPieceEvent(a.handle(), "hash_failed", a.pieceIndex());
+                    } else if (alert.type() == AlertType.SAVE_RESUME_DATA) {
+                        AddTorrentParams params = ((SaveResumeDataAlert) alert).params();
+                        String hash = params.getInfoHashes().getBest().toHex();
+                        if (pendingMetadataSaves.remove(hash)) {
+                            byte_vector encoded = libtorrent.write_torrent_file_buf_ex(params.swig());
+                            persistTorrentMetadata(hash, Vectors.byte_vector2bytes(encoded));
+                        }
+                    } else if (alert.type() == AlertType.SAVE_RESUME_DATA_FAILED) {
+                        TorrentHandle h = ((TorrentAlert<?>) alert).handle();
+                        if (h != null && h.isValid()) pendingMetadataSaves.remove(h.infoHash().toHex());
+                    }
+                } catch (Throwable e) {
+                    Log.w("NexShareTorrent", "could not persist magnet metadata: " + e.getMessage());
+                }
+            }
+        });
         session.startDht();
+    }
+
+    private static final class PieceEvent {
+        final String type;
+        final int piece;
+        final long at;
+        PieceEvent(String type, int piece, long at) {
+            this.type = type; this.piece = piece; this.at = at;
+        }
+    }
+
+    private static final class PieceEventHistory {
+        private final java.util.ArrayDeque<PieceEvent> recent = new java.util.ArrayDeque<>();
+        private int finishedTotal;
+        private int hashFailedTotal;
+        synchronized void add(String type, int piece) {
+            if ("piece_finished".equals(type)) finishedTotal++;
+            else if ("hash_failed".equals(type)) hashFailedTotal++;
+            recent.addLast(new PieceEvent(type, piece, System.currentTimeMillis()));
+            while (recent.size() > 48) recent.removeFirst();
+        }
+        synchronized org.json.JSONObject snapshot(int firstPiece) {
+            org.json.JSONObject out = new org.json.JSONObject();
+            org.json.JSONArray events = new org.json.JSONArray();
+            int firstFinished = 0, firstHashFailed = 0;
+            try {
+                out.put("pieceFinishedTotal", finishedTotal);
+                out.put("hashFailedTotal", hashFailedTotal);
+                for (PieceEvent e : recent) {
+                    org.json.JSONObject item = new org.json.JSONObject();
+                    item.put("type", e.type);
+                    item.put("piece", e.piece);
+                    item.put("at", e.at);
+                    events.put(item);
+                    if (e.piece == firstPiece) {
+                        if ("piece_finished".equals(e.type)) firstFinished++;
+                        else if ("hash_failed".equals(e.type)) firstHashFailed++;
+                    }
+                }
+                out.put("firstPieceFinishedRecent", firstFinished);
+                out.put("firstPieceHashFailedRecent", firstHashFailed);
+                out.put("recent", events);
+            } catch (Exception ignored) { }
+            return out;
+        }
+    }
+
+    private void recordPieceEvent(TorrentHandle handle, String type, int piece) {
+        if (handle == null || !handle.isValid()) return;
+        try {
+            String hash = handle.infoHash().toHex();
+            PieceEventHistory history = pieceEventHistory.get(hash);
+            if (history == null) {
+                history = new PieceEventHistory();
+                PieceEventHistory previous = pieceEventHistory.putIfAbsent(hash, history);
+                if (previous != null) history = previous;
+            }
+            history.add(type, piece);
+            if (pieceEventHistory.size() > 128) {
+                for (String key : pieceEventHistory.keySet()) {
+                    if (pieceEventHistory.size() <= 96) break;
+                    if (!key.equals(hash)) pieceEventHistory.remove(key);
+                }
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** Info-hash of a magnet or .torrent, without adding it to the session. */
@@ -87,24 +225,33 @@ public class TorrentEngine {
                 t.hash = p.getInfoHashes().getBest().toHex();
                 String dn = p.getName();
                 if (dn != null && !dn.isEmpty()) t.name = dn;
-                // Metadata only by default: no payload is fetched before the file selection is
-                // applied (applyPriority() turns the files back on). This is what lets the
-                // qBittorrent-style picker work with magnets, where metadata arrives over the
-                // network only while the torrent is running.
-                session.download(magnet, dir, metadataFlags());
+                File savedMetadata = findTorrentMetadata(t.hash);
+                if (savedMetadata.isFile()) {
+                    TorrentInfo ti = new TorrentInfo(savedMetadata);
+                    if (t.hash.equalsIgnoreCase(ti.infoHash().toHex())) {
+                        t.name = ti.name();
+                        t.total = ti.totalSize();
+                        // Re-add using the saved info dictionary. libtorrent can now recheck
+                        // existing files in Download/NexShare without another metadata lookup.
+                        session.download(ti, dir, null, null, null, metadataFlags());
+                    } else {
+                        session.download(magnet, dir, metadataFlags());
+                    }
+                } else {
+                    // Metadata only by default: no payload is fetched before file selection.
+                    session.download(magnet, dir, metadataFlags());
+                }
             } else {
                 TorrentInfo ti = new TorrentInfo(torrentFile);
                 t.hash = ti.infoHash().toHex();
                 t.name = ti.name();
                 t.total = ti.totalSize();
-                write(new File(torrentDir, t.hash + ".torrent"), torrentFile);
+                persistTorrentMetadata(t.hash, torrentFile);
                 // Start held for a moment: refresh()/applyPriority() releases the payload as
                 // soon as the picker decision is known, so a paused add cannot sneak bytes in
                 // between session.download() and the pause.
                 session.download(ti, dir, null, null, null, metadataFlags());
             }
-        } catch (IOException e) {
-            throw e;
         } catch (Throwable e) {
             throw new IOException("invalid torrent: " + e.getMessage());
         }
@@ -115,7 +262,7 @@ public class TorrentEngine {
         for (DownloadManager.Task t : tasks) {
             if (!t.type.equals("torrent") || t.hash == null) continue;
             try {
-                File f = new File(torrentDir, t.hash + ".torrent");
+                File f = findTorrentMetadata(t.hash);
                 File dir = new File(t.dest);
                 // A torrent waiting for the user's file selection must not start fetching
                 // payload after a restart either; metadata-only until the picker confirms.
@@ -239,7 +386,7 @@ public class TorrentEngine {
         return !f.exists();
     }
 
-    void refresh(Collection<DownloadManager.Task> tasks) {
+    synchronized void refresh(Collection<DownloadManager.Task> tasks) {
         checkSpace(tasks);
         for (DownloadManager.Task t : tasks) {
             if (!t.type.equals("torrent")) continue;
@@ -285,6 +432,8 @@ public class TorrentEngine {
                     case SEEDING: t.status = "seeding"; break;
                     default: t.status = "downloading";
                 }
+                // Keep pieces at the current playback frontier ahead of later pieces.
+                if (t.priorityFile >= 0) prioritizeStreamingWindow(t, h);
             } catch (Throwable ignored) { }
         }
     }
@@ -322,6 +471,33 @@ public class TorrentEngine {
         return list;
     }
 
+    /** Adds fallback tracker URLs to an existing addon torrent and nudges DHT discovery. */
+    public synchronized void ensureTrackers(DownloadManager.Task t, Collection<String> urls) {
+        TorrentHandle h = handle(t);
+        if (h == null || !h.isValid() || urls == null || urls.isEmpty()) return;
+        try {
+            Set<String> present = new HashSet<>();
+            for (AnnounceEntry entry : h.trackers()) present.add(entry.url());
+            boolean added = false;
+            for (String url : urls) {
+                if (url == null || url.trim().isEmpty() || !present.add(url)) continue;
+                h.addTracker(new AnnounceEntry(url));
+                added = true;
+            }
+            if (added) h.forceReannounce();
+            h.forceDHTAnnounce();
+        } catch (Throwable e) {
+            Log.w("NexShareTorrent", "tracker refresh failed: " + e.getMessage());
+        }
+    }
+
+    /** Number of trackers actually attached to the native torrent handle. */
+    public int trackerCount(DownloadManager.Task t) {
+        TorrentHandle h = handle(t);
+        if (h == null || !h.isValid()) return 0;
+        try { return h.trackers().size(); } catch (Throwable ignored) { return 0; }
+    }
+
     /** Prioritizes the biggest video file as soon as metadata arrives (best guess for streaming). */
     public void autoPrioritize(DownloadManager.Task t) {
         if (t == null) return;
@@ -340,16 +516,19 @@ public class TorrentEngine {
      * button or a direct PC download), it also releases the metadata-only hold and selects
      * just that file. Merely previewing a file in the picker does not start a payload.
      */
-    public void prioritizeFile(DownloadManager.Task t, int fileIndex, boolean confirm) {
+    public synchronized void prioritizeFile(DownloadManager.Task t, int fileIndex, boolean confirm) {
         if (t == null) return;
         int oldPriority = t.priorityFile;
         boolean oldAwaiting = t.awaitingSelection;
         int[] oldSelection = t.selected == null ? null : t.selected.clone();
         t.priorityFile = Math.max(0, fileIndex);
         if (confirm) {
-            // A play/PC action downloads this file, not a whole season pack. If the user had
-            // selected everything, narrow to the file being watched/sent.
-            if (t.selected == null || t.awaitingSelection) t.selected = new int[]{t.priorityFile};
+            // A play/PC action downloads this file, not a whole season pack. Addon playback
+            // always narrows to exactly one file. Do it in this same operation so the caller
+            // does not need a preceding setSelection() and a second native prioritizeFiles().
+            if (t.selected == null || t.awaitingSelection || t.fromAddon) {
+                t.selected = new int[]{t.priorityFile};
+            }
             t.awaitingSelection = false;
         }
         if (t.selected != null && !contains(t.selected, t.priorityFile)) {
@@ -375,7 +554,7 @@ public class TorrentEngine {
      * Chooses which files of the torrent to download.
      * null = everything, empty array = nothing, otherwise the 0-based file indices.
      */
-    public void setSelection(DownloadManager.Task t, int[] indices) {
+    public synchronized void setSelection(DownloadManager.Task t, int[] indices) {
         if (t == null) return;
         int[] oldSelection = t.selected == null ? null : t.selected.clone();
         boolean oldAwaiting = t.awaitingSelection;
@@ -424,7 +603,7 @@ public class TorrentEngine {
     }
 
     /** Applies the current selection + streaming file to libtorrent. Safe to call repeatedly. */
-    private void applyPriority(DownloadManager.Task t) {
+    private synchronized void applyPriority(DownloadManager.Task t) {
         if (t == null) return;
         TorrentHandle h = handle(t);
         if (h == null) return;
@@ -493,13 +672,244 @@ public class TorrentEngine {
             Priority[] prios = new Priority[n];
             for (int i = 0; i < n; i++) {
                 if (want != null && !want[i]) prios[i] = Priority.IGNORE;
-                else if (i == stream) prios[i] = Priority.TOP_PRIORITY;
                 else prios[i] = Priority.DEFAULT;
             }
+            // File-priority changes reset piece priorities; the playback window must be rebuilt.
+            if (t.fromAddon && t.ephemeral) t.addonPieceIsolationDirty = true;
             h.prioritizeFiles(prios);
             t.prioApplied = true;
             t.selectionApplied = true;
+            if (stream >= 0 && stream < n) {
+                prioritizeStreamingWindow(t, h);
+            }
         } catch (Throwable ignored) { }
+    }
+
+    /**
+     * Prioritize a bounded window beginning at the first missing piece of the selected file.
+     * Libtorrent's file-level priority applies equally to every piece in that file; assigning
+     * piece priorities separately gives the start of the media a real advantage over its tail.
+     */
+    private synchronized void prioritizeStreamingWindow(DownloadManager.Task t, TorrentHandle h) {
+        if (t == null || h == null || t.priorityFile < 0) return;
+        try {
+            TorrentInfo ti = h.torrentFile();
+            if (ti == null) return;
+            FileStorage fs = ti.files();
+            int file = t.priorityFile;
+            if (file >= fs.numFiles()) return;
+            int first = fs.pieceIndexAtFile(file);
+            int last = fs.lastPieceIndexAtFile(file);
+            int pieceLength = ti.pieceLength();
+            long size = fs.fileSize(file);
+            if (first < 0 || last < first || pieceLength <= 0 || size <= 0) return;
+
+            boolean isolate = t.fromAddon && t.ephemeral;
+            long fileOffset = fs.fileOffset(file);
+            long contiguous = Math.min(fileContiguous(t, file), size);
+            long absoluteFrontier = Math.min(fileOffset + contiguous, fileOffset + size - 1);
+            int frontier = (int) (absoluteFrontier / pieceLength);
+            frontier = Math.max(first, Math.min(last, frontier));
+
+            // Bound addon look-ahead by bytes, not a fixed piece count. Piece sizes differ
+            // significantly between torrents. Keep 2..64 pieces to avoid tiny or huge windows.
+            int windowPieces = 64;
+            if (isolate) {
+                long wanted = (64L * 1024L * 1024L + pieceLength - 1L) / pieceLength;
+                windowPieces = (int) Math.max(2L, Math.min(64L, wanted));
+            }
+            int end = (int) Math.min((long) last, (long) frontier + windowPieces - 1L);
+
+            boolean needsIsolation = isolate && (!t.addonPieceIsolationReady
+                || t.addonPieceIsolationDirty || t.addonPieceIsolationFile != file);
+
+            // Use an interior piece as the isolation sentinel. The final piece of a file
+            // can overlap the next file in a multi-file torrent, so its effective priority
+            // is not a reliable signal that this file's isolation was reset. Using that
+            // boundary as the sentinel could re-ignore/re-prioritize thousands of pieces
+            // every 700 ms while the first piece is downloading.
+            int isolationSentinelPiece = end + 1;
+            boolean hasIsolationSentinel = isolate && isolationSentinelPiece < last;
+            Priority isolationSentinelPriority = hasIsolationSentinel
+                ? h.piecePriority(isolationSentinelPiece) : null;
+            t.addonPieceIsolationSentinelPiece = hasIsolationSentinel
+                ? isolationSentinelPiece : -1;
+            t.addonPieceIsolationSentinelPriority = hasIsolationSentinel
+                ? String.valueOf(isolationSentinelPriority) : "not_available";
+            boolean unexpectedIsolationReset = false;
+            if (isolate && !needsIsolation && hasIsolationSentinel
+                    && isolationSentinelPriority != Priority.IGNORE) {
+                needsIsolation = true;
+                unexpectedIsolationReset = true;
+            }
+
+            if (needsIsolation) {
+                if (unexpectedIsolationReset) {
+                    t.addonPieceIsolationResetCount++;
+                    t.addonPieceIsolationLastResetAt = System.currentTimeMillis();
+                }
+                int oldFile = t.addonPieceIsolationFile;
+                if (t.addonPieceIsolationReady && oldFile >= 0 && oldFile < fs.numFiles()
+                        && oldFile != file) {
+                    int oldFirst = fs.pieceIndexAtFile(oldFile);
+                    int oldLast = fs.lastPieceIndexAtFile(oldFile);
+                    for (int piece = oldFirst; piece <= oldLast; piece++) {
+                        h.piecePriority(piece, Priority.IGNORE);
+                    }
+                }
+                // The selected video's pieces start ignored; only the forward window below
+                // is released. This prevents the tail of a multi-GB file filling phone storage.
+                for (int piece = first; piece <= last; piece++) {
+                    h.piecePriority(piece, Priority.IGNORE);
+                }
+                t.addonPieceIsolationFile = file;
+                t.addonPieceIsolationReady = true;
+                t.addonPieceIsolationDirty = false;
+            }
+
+            // The maintenance worker slides this window every 700 ms. Completed pieces
+            // behind the frontier remain on disk. The gradient is deliberately limited
+            // to addon-owned ephemeral sessions: keep normal Torrent Player/Downloader
+            // behavior unchanged while preventing a flat TOP_PRIORITY tie in Nuvio.
+            if (isolate) {
+                // Keep one exact frontier piece at 7, the next two at 6, the next three at 5,
+                // and the remainder at normal priority as a bounded throughput buffer.
+                // Avoid native piece deadlines here: this libtorrent4j build previously
+                // crashed on deadline/range calls for unusual torrents.
+                for (int piece = frontier; piece <= end; piece++) {
+                    if (h.havePiece(piece)) continue;
+                    int distance = piece - frontier;
+                    Priority desired;
+                    if (distance == 0) desired = Priority.TOP_PRIORITY;
+                    else if (distance <= 2) desired = Priority.SIX;
+                    else if (distance <= 5) desired = Priority.FIVE;
+                    else desired = Priority.DEFAULT;
+                    if (h.piecePriority(piece) != desired) {
+                        h.piecePriority(piece, desired);
+                    }
+                }
+            } else {
+                // Preserve the previous full-window priority for explicit Torrent Player
+                // sessions and non-addon torrents; this fix targets Nuvio's isolated path.
+                for (int piece = frontier; piece <= end; piece++) {
+                    if (!h.havePiece(piece) && h.piecePriority(piece) != Priority.TOP_PRIORITY) {
+                        h.piecePriority(piece, Priority.TOP_PRIORITY);
+                    }
+                }
+            }
+
+            if (isolate) {
+                t.addonPieceWindowStart = frontier;
+                t.addonPieceWindowEnd = end;
+                t.addonPieceWindowPieces = end - frontier + 1;
+                t.addonPieceWindowBytes = Math.min(size,
+                    (long) t.addonPieceWindowPieces * (long) pieceLength);
+            }
+            // Avoid setPieceDeadline/setSequentialRange: those native calls were unstable
+            // with the bundled libtorrent4j 2.1.0-39 build.
+        } catch (Throwable ignored) {
+            // A priority update must never take down the torrent engine.
+        }
+    }
+
+    /**
+     * Reads the native libtorrent state for the beginning of the selected media file.
+     * This deliberately reports the actual handle values, not the requested window cached
+     * on the Task. Availability counts connected peers that advertise each piece; seeders
+     * are not represented by libtorrent's pieceAvailability() metric.
+     */
+    public org.json.JSONObject pieceDiagnostics(DownloadManager.Task t) {
+        org.json.JSONObject out = new org.json.JSONObject();
+        TorrentHandle h = handle(t);
+        if (t == null || h == null || !h.isValid()) {
+            try { out.put("error", "torrent handle unavailable"); } catch (Exception ignored) { }
+            return out;
+        }
+        try {
+            TorrentInfo ti = h.torrentFile();
+            if (ti == null) {
+                out.put("error", "torrent metadata unavailable");
+                return out;
+            }
+            FileStorage fs = ti.files();
+            int file = t.priorityFile;
+            if (file < 0 || file >= fs.numFiles()) {
+                out.put("error", "no selected streaming file");
+                return out;
+            }
+            int first = fs.pieceIndexAtFile(file);
+            int last = fs.lastPieceIndexAtFile(file);
+            if (first < 0 || last < first) {
+                out.put("error", "invalid selected-file piece range");
+                return out;
+            }
+
+            int windowStart = t.addonPieceWindowStart >= first
+                ? Math.min(last, t.addonPieceWindowStart) : first;
+            int[] availability = h.pieceAvailability();
+            int sampleEnd = Math.min(last, first + 5);
+            java.util.HashMap<Integer, PartialPieceInfo> partialByPiece = new java.util.HashMap<>();
+            int downloadQueueEntries = 0;
+            try {
+                java.util.ArrayList<PartialPieceInfo> queue = h.getDownloadQueue();
+                downloadQueueEntries = queue.size();
+                for (PartialPieceInfo partial : queue) {
+                    partialByPiece.put(partial.pieceIndex(), partial);
+                }
+            } catch (Throwable ignored) { }
+            org.json.JSONArray sample = new org.json.JSONArray();
+            for (int piece = first; piece <= sampleEnd; piece++) {
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("index", piece);
+                item.put("have", h.havePiece(piece));
+                item.put("priority", String.valueOf(h.piecePriority(piece)));
+                item.put("availabilityPeers", availability != null && piece < availability.length
+                    ? availability[piece] : -1);
+                PartialPieceInfo partial = partialByPiece.get(piece);
+                item.put("queued", partial != null);
+                item.put("blocksInPiece", partial != null ? partial.blocksInPiece() : 0);
+                item.put("blocksFinished", partial != null ? partial.finished() : 0);
+                item.put("blocksWriting", partial != null ? partial.writing() : 0);
+                item.put("blocksRequested", partial != null ? partial.requested() : 0);
+                sample.put(item);
+            }
+
+            out.put("fileIndex", file);
+            out.put("priorityStrategy", t.fromAddon && t.ephemeral
+                ? "frontier-gradient-v2" : "full-window-top-priority");
+            out.put("pieceIsolationResetCount", t.addonPieceIsolationResetCount);
+            out.put("pieceIsolationSentinelPiece", t.addonPieceIsolationSentinelPiece);
+            out.put("pieceIsolationSentinelPriority", t.addonPieceIsolationSentinelPriority);
+            out.put("pieceIsolationLastResetAt", t.addonPieceIsolationLastResetAt);
+            PartialPieceInfo firstPartial = partialByPiece.get(first);
+            out.put("downloadQueueEntries", downloadQueueEntries);
+            out.put("firstPieceQueued", firstPartial != null);
+            out.put("firstPieceBlocksInPiece", firstPartial != null ? firstPartial.blocksInPiece() : 0);
+            out.put("firstPieceBlocksFinished", firstPartial != null ? firstPartial.finished() : 0);
+            out.put("firstPieceBlocksWriting", firstPartial != null ? firstPartial.writing() : 0);
+            out.put("firstPieceBlocksRequested", firstPartial != null ? firstPartial.requested() : 0);
+            PieceEventHistory pieceHistory = pieceEventHistory.get(t.hash == null ? "" : t.hash);
+            out.put("pieceEvents", pieceHistory != null
+                ? pieceHistory.snapshot(first) : new org.json.JSONObject());
+            out.put("firstPiece", first);
+            out.put("lastPiece", last);
+            out.put("firstPieceHave", h.havePiece(first));
+            out.put("firstPiecePriority", String.valueOf(h.piecePriority(first)));
+            out.put("firstPieceAvailabilityPeers",
+                availability != null && first < availability.length ? availability[first] : -1);
+            out.put("windowStart", windowStart);
+            out.put("windowStartHave", h.havePiece(windowStart));
+            out.put("windowStartPriority", String.valueOf(h.piecePriority(windowStart)));
+            out.put("windowStartAvailabilityPeers",
+                availability != null && windowStart < availability.length
+                    ? availability[windowStart] : -1);
+            out.put("sample", sample);
+        } catch (Throwable e) {
+            try {
+                out.put("error", e.getMessage() == null ? e.toString() : e.getMessage());
+            } catch (Exception ignored) { }
+        }
+        return out;
     }
 
     /** Index of the file to stream for a torrent (biggest video), or NO_STREAM. */
@@ -606,7 +1016,7 @@ public class TorrentEngine {
         if (h != null) pauseHandle(h);
     }
 
-    void resume(DownloadManager.Task t) throws IOException {
+    synchronized void resume(DownloadManager.Task t) throws IOException {
         TorrentHandle h = handle(t);
         if (h == null) throw new IOException("torrent not loaded");
         h.setFlags(TorrentFlags.AUTO_MANAGED);
@@ -619,13 +1029,15 @@ public class TorrentEngine {
     }
 
     /** Re-enables a held torrent (metadata only) without downloading payload. */
-    void prepareMetadata(DownloadManager.Task t) {
+    synchronized void prepareMetadata(DownloadManager.Task t) {
         TorrentHandle h = handle(t);
         if (h == null || !h.isValid()) return;
         try {
             h.setFlags(TorrentFlags.AUTO_MANAGED);
             h.resume();
             applyPriority(t);
+            h.forceDHTAnnounce();
+            if (!h.trackers().isEmpty()) h.forceReannounce();
         } catch (Throwable ignored) { }
     }
 
@@ -638,7 +1050,7 @@ public class TorrentEngine {
         if (t.hash != null) new File(torrentDir, t.hash + ".torrent").delete();
     }
 
-    void stop() {
+    synchronized void stop() {
         try {
             session.stop();
         } catch (Throwable ignored) { }
@@ -661,6 +1073,52 @@ public class TorrentEngine {
             return h != null && h.isValid() ? h : null;
         } catch (Throwable e) {
             return null;
+        }
+    }
+
+    /** Internal metadata wins; shared cache survives isolated test-app uninstall/reinstall. */
+    private File findTorrentMetadata(String hash) {
+        File internal = new File(torrentDir, hash + ".torrent");
+        if (internal.isFile()) return internal;
+        File shared = new File(sharedTorrentDir, hash + ".torrent");
+        return shared.isFile() ? shared : internal;
+    }
+
+    private void persistTorrentMetadata(String hash, byte[] data) {
+        if (hash == null || hash.isEmpty() || data == null || data.length == 0) return;
+        try { writeAtomically(new File(torrentDir, hash + ".torrent"), data); }
+        catch (Throwable e) {
+            Log.w("NexShareTorrent", "internal metadata write failed: " + e.getMessage());
+        }
+        try {
+            if (!sharedTorrentDir.isDirectory() && !sharedTorrentDir.mkdirs()) {
+                throw new IOException("shared metadata folder unavailable");
+            }
+            writeAtomically(new File(sharedTorrentDir, hash + ".torrent"), data);
+        } catch (Throwable e) {
+            // Continue working with app-private storage if Android has not granted
+            // all-files access. The shared copy is a resilience enhancement.
+            Log.w("NexShareTorrent", "shared metadata cache unavailable: " + e.getMessage());
+        }
+    }
+
+    private static void writeAtomically(File target, byte[] data) throws IOException {
+        File parent = target.getParentFile();
+        if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) {
+            throw new IOException("metadata directory unavailable");
+        }
+        File temp = new File(parent, target.getName() + ".tmp");
+        try (OutputStream out = new FileOutputStream(temp)) {
+            out.write(data);
+            out.flush();
+        }
+        if (target.exists() && !target.delete()) {
+            temp.delete();
+            throw new IOException("cannot replace metadata file");
+        }
+        if (!temp.renameTo(target)) {
+            temp.delete();
+            throw new IOException("cannot commit metadata file");
         }
     }
 

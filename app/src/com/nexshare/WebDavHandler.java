@@ -118,18 +118,16 @@ public class WebDavHandler implements HttpServer.Handler {
     // ---------- authentication ----------
 
     private boolean authenticate(HttpServer.Request req, HttpServer.Response res) throws IOException {
+        // Keep password mode strict while retaining compatibility with PIN-mode clients.
         String mode = Settings.authMode(ctx);
-        if (Settings.MODE_NONE.equals(mode)) {
-            return true;
-        }
+        if (Settings.MODE_NONE.equals(mode)) return true;
 
         String configuredUser = Settings.username(ctx);
-        String configuredPass = Settings.plainPassword(ctx);
+        if (configuredUser == null || configuredUser.trim().isEmpty()) configuredUser = "admin";
         String currentPin = Settings.pin(ctx);
-        // The API key doubles as the WebDAV password: the desktop client already knows it.
         String apiKey = Settings.apiKey(ctx);
-
         String auth = req.header("authorization");
+
         if (auth != null) {
             String lower = auth.toLowerCase(Locale.ROOT);
             if (lower.startsWith("basic ")) {
@@ -140,29 +138,27 @@ public class WebDavHandler implements HttpServer.Handler {
                     int colon = creds.indexOf(':');
                     if (colon >= 0) {
                         String user = creds.substring(0, colon).trim();
-                        String pass = creds.substring(colon + 1).trim();
+                        String pass = creds.substring(colon + 1);
 
-                        // Strip Windows machine/domain prefix (e.g. WORKGROUP\admin, DESKTOP-XYZ\Jony)
+                        // Accept Windows DOMAIN\\user notation, then enforce the configured user.
                         int slash = user.lastIndexOf('\\');
                         if (slash >= 0) user = user.substring(slash + 1);
 
-                        boolean keyMatches = apiKey != null && !apiKey.isEmpty() && apiKey.equals(pass);
-                        if (Settings.MODE_PASSWORD.equals(mode)) {
-                            boolean passMatches = Settings.checkPassword(ctx, pass);
-                            boolean pinMatches = currentPin != null && currentPin.equals(pass);
+                        boolean keyMatches = apiKey != null && !apiKey.isEmpty()
+                            && MessageDigest.isEqual(apiKey.getBytes(StandardCharsets.UTF_8), pass.getBytes(StandardCharsets.UTF_8));
 
-                            if (passMatches || pinMatches || keyMatches) {
-                                return true;
-                            }
-                        } else { // MODE_PIN
+                        if (Settings.MODE_PASSWORD.equals(mode)) {
+                            boolean userMatches = configuredUser.equals(user);
+                            if (userMatches && (Settings.checkPassword(ctx, pass) || keyMatches)) return true;
+                            // Deliberately do not accept the old PIN in password mode.
+                        } else if (Settings.MODE_PIN.equals(mode)) {
                             boolean pinMatches = currentPin != null && currentPin.equals(pass);
-                            if (pinMatches || keyMatches) {
-                                return true;
-                            }
+                            if (pinMatches || keyMatches) return true;
                         }
                     }
                 } catch (Exception ignored) { }
-            } else if (lower.startsWith("digest ")) {
+            } else if (lower.startsWith("digest ") && Settings.MODE_PIN.equals(mode)) {
+                // Digest remains only for PIN mode for compatibility with older WebDAV clients.
                 try {
                     String params = auth.substring(7);
                     String username = getHeaderParam(params, "username");
@@ -183,55 +179,27 @@ public class WebDavHandler implements HttpServer.Handler {
                                 && checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, username, apiKey)) {
                             return true;
                         }
-                        if (Settings.MODE_PASSWORD.equals(mode)) {
-                            if (configuredPass != null) {
-                                if (checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, username, configuredPass)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, cleanUser, configuredPass)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, configuredUser, configuredPass)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, "admin", configuredPass)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, "nexshare", configuredPass)) {
-                                    return true;
-                                }
-                            }
-                            if (currentPin != null) {
-                                if (checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, username, currentPin)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, cleanUser, currentPin)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, configuredUser, currentPin)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, "nexshare", currentPin)) {
-                                    return true;
-                                }
-                            }
-                        } else { // MODE_PIN
-                            if (currentPin != null) {
-                                if (checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, username, currentPin)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, cleanUser, currentPin)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, "nexshare", currentPin)
-                                 || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, "admin", currentPin)) {
-                                    return true;
-                                }
-                            }
+                        if (currentPin != null && (
+                                checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, username, currentPin)
+                             || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, cleanUser, currentPin)
+                             || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, "nexshare", currentPin)
+                             || checkDigest(req.method, uri, realm, nonce, nc, cnonce, qop, response, "admin", currentPin))) {
+                            return true;
                         }
                     }
                 } catch (Exception ignored) { }
             }
         }
 
-        String nonce = Long.toHexString(System.currentTimeMillis()) + Integer.toHexString(new java.util.Random().nextInt());
-        boolean canDigest = (Settings.MODE_PASSWORD.equals(mode) && configuredPass != null)
-                         || (!Settings.MODE_PASSWORD.equals(mode) && currentPin != null)
-                         || (apiKey != null && !apiKey.isEmpty());
-        if (canDigest) {
+        if (Settings.MODE_PIN.equals(mode)) {
+            String nonce = Long.toHexString(System.currentTimeMillis()) + Integer.toHexString(new java.security.SecureRandom().nextInt());
             res.addHeader("WWW-Authenticate", "Digest realm=\"NexShare\", nonce=\"" + nonce + "\", qop=\"auth\", algorithm=MD5");
-        }
-        res.addHeader("WWW-Authenticate", "Basic realm=\"NexShare\", charset=\"UTF-8\"");
-
-        String hint;
-        if (Settings.MODE_PASSWORD.equals(mode)) {
-            hint = "Authentication required (user: " + configuredUser + ", password: your password or API key)\n";
+            res.addHeader("WWW-Authenticate", "Basic realm=\"NexShare\", charset=\"UTF-8\"");
+            res.text(401, "text/plain", "Authentication required (user: nexshare, password: PIN or API key)\n");
         } else {
-            hint = "Authentication required (user: nexshare, password: PIN or API key)\n";
+            res.addHeader("WWW-Authenticate", "Basic realm=\"NexShare\", charset=\"UTF-8\"");
+            res.text(401, "text/plain", "Authentication required (user: " + configuredUser + ", password: your password or API key)\n");
         }
-        res.text(401, "text/plain", hint);
         return false;
     }
 
@@ -366,10 +334,7 @@ public class WebDavHandler implements HttpServer.Handler {
         String mode = Settings.authMode(ctx);
         if (!Settings.MODE_NONE.equals(mode)) {
             res.header("WWW-Authenticate", "Basic realm=\"NexShare\", charset=\"UTF-8\"");
-            if (Settings.MODE_PASSWORD.equals(mode) && Settings.plainPassword(ctx) != null) {
-                String nonce = Long.toHexString(System.currentTimeMillis()) + Integer.toHexString(new java.util.Random().nextInt());
-                res.addHeader("WWW-Authenticate", "Digest realm=\"NexShare\", nonce=\"" + nonce + "\", qop=\"auth\", algorithm=MD5");
-            } else {
+            if (!Settings.MODE_PASSWORD.equals(mode)) {
                 String nonce = Long.toHexString(System.currentTimeMillis()) + Integer.toHexString(new java.util.Random().nextInt());
                 res.addHeader("WWW-Authenticate", "Digest realm=\"NexShare\", nonce=\"" + nonce + "\", qop=\"auth\", algorithm=MD5");
             }

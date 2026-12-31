@@ -88,8 +88,9 @@ The **Debrid Hub** app in the web desktop turns magnet links into instant stream
    The torrent is added **paused** (like qBittorrent's "add torrent" dialog), so nothing is
    downloaded before you choose what you want.
 2. Wait for the metadata, tick the folders/files you want and press **▶ Aplicar e baixar**.
-   Only the ticked files are downloaded; the biggest selected video gets top priority with a
-   sequential piece range and piece deadlines.
+   Only the ticked files are downloaded; the selected video receives file priority and
+   a bounded progressive piece window. The Nuvio playback path uses a priority gradient
+   instead of assigning the same maximum priority to every piece in the window.
 3. Pick a file and either **Assistir aqui** (in-browser player) or **Link VLC** and open it
    in VLC/MPV/Kodi/Smart TV. Playback starts right away — the HTTP server writes only the
    bytes already on disk and waits for the pieces being read, instead of serving zeros.
@@ -141,17 +142,44 @@ NexShare **is** the addon: install it in Nuvio (or Stremio) and the phone resolv
    Stremio: **Addons → Install from URL**.
 3. Pick a movie/episode and tap a stream marked **▶ desbridar no celular (NexShare)**.
 
-How it works: the addon asks [Torrentio](https://torrentio.strem.fun) for torrents (no debrid key
-needed) and turns every result into a link to `…/addon/<key>/play?h=<hash>&i=<file>`. Nothing is
-downloaded while you browse — the torrent is added in **metadata-only mode** when you tap a
-stream, then the exact file (`fileIdx` from Torrentio, or the biggest video) is selected and
-served to the player with full `Range` support (seeking works while it downloads). Until then
-every file is held at `IGNORE`; only the torrent metadata is fetched. Torrents created by the
-addon are flagged and skipped by the desktop app's auto-offload, so the file never disappears
-mid-movie. `/addon/<key>/error` answers JSON (not 404) when a player probes it after a failure,
-the manifest/stream endpoints send CORS headers, and the web UI is `noindex`, so search engines
-do not list the tunnel. The **Testar addon** button (`/api/addon/test`) checks whether the
-phone can reach Torrentio.
+**Important:** the manifest URL must point to the phone, never to `127.0.0.1` or
+`localhost`. Those addresses always refer to the device making the request; on the LG TV
+they point back to the TV, not to the Redmi. If the NexShare dashboard was opened on the
+phone through a loopback URL, the Debrid Hub now substitutes the phone's LAN IP when it
+generates the local manifest URL. Use that LAN URL while both devices are on the same Wi-Fi;
+use the public HTTPS tunnel URL only when the TV is outside the home network.
+
+How it works: NexShare queries only the scraper URL explicitly configured in
+**Configurar Addon Nuvio** (for example, the CineBiel manifest); it does not silently switch
+to another provider. Each result becomes a link to
+`…/addon/<key>/play?h=<hash>&i=<file>`. When Nuvio checks a candidate URL, its 2.0.8
+resolver sends `GET Range: bytes=0-63`. Each stream link first goes through `/play`,
+which redirects to `/stream` with a short-lived, one-use probe token. The first Nuvio
+preflight consumes that token and receives a tiny response without creating a torrent,
+starting FFmpeg or opening an HLS session. The same final URL is then safe for the player:
+the token is already consumed, so subsequent media requests — including byte-range reads —
+reach the real playback pipeline. Only the real player request creates/reuses the torrent,
+fetches metadata, chooses the requested video (or the best video when no valid index was
+supplied), and starts playback. New addon-only torrents
+are metadata-only before libtorrent registers them and use isolated temporary storage. Active
+player requests renew a two-minute lease; abandoned addon playback tasks are stopped and
+cleaned up after HLS/FFmpeg has exited. Existing user downloads and the manual
+`/addon/<key>/files` picker flow are not auto-deleted. For temporary addon playback, libtorrent now downloads only a 64 MiB piece window ahead
+of the contiguous frontier; FFmpeg is also held when generated HLS data is 64 MiB ahead
+of what the TV has consumed. This prevents the phone downloading/segmenting the full movie
+far ahead of playback. The current missing piece at the playback frontier is assigned
+TOP_PRIORITY; the next two pieces receive priority 6, the next three priority 5, and the
+rest of the bounded window stays at normal priority. This avoids a flat tie across the
+entire window while keeping a limited buffer. The HLS path feeds FFmpeg only bytes verified contiguous from the
+start of the selected file; total torrent progress can therefore be higher than the amount
+immediately playable. Normal Download Station torrents are not subject to this addon-only
+window or HLS back-pressure. `/addon/<key>/error` answers JSON (not 404)
+when a player probes it after a failure, the manifest/stream endpoints send CORS headers,
+and the web UI is `noindex`, so search engines do not list the tunnel. The **Testar addon**
+button (`/api/addon/test`) checks whether the phone can reach the configured scraper.
+See [the stream lifecycle notes](docs/nuvio-stream-lifecycle.md) for the Nuvio probe contract,
+cleanup rules and diagnostic meanings, and [the troubleshooting matrix](docs/nuvio-troubleshooting.md)
+for the complete failure map and the evidence needed to distinguish each stage.
 
 ## Desktop app (Windows): NexShare Debrid
 
@@ -371,7 +399,7 @@ the network drive.
 
 ## Known limitations
 
-- **HTTP without encryption**: WebDAV runs over plain HTTP on your local Wi-Fi network. Always keep PIN protection enabled, especially on shared Wi-Fi networks. Over the internet always use the tunnel's HTTPS URL.
+- **HTTP without encryption**: WebDAV can run over plain HTTP on your local Wi-Fi network. Always keep PIN protection enabled, especially on shared Wi-Fi networks. Over the internet always use the tunnel's HTTPS URL. Local HTTPS uses the per-install certificate described above.
 - **No SMB**: Pure Java implementation without external native SMB/Samba libraries. WebDAV is used because it runs on standard HTTP/1.1 and integrates natively with Windows File Explorer.
 - **Windows WebClient file size limit**: The native Windows WebClient service has a hard architectural cap of 4 GB (`0xffffffff` bytes) for single file transfers over WebDAV. To transfer files larger than 4 GB, use **RaiDrive** or the NexShare web interface (File Station).
 - **Small files performance**: Because WebDAV issues HTTP round-trips for metadata (`PROPFIND`) on each file/folder, browsing directories with thousands of small files will be slower than a local disk.
@@ -400,6 +428,13 @@ Output: `dist/NexShare-v<version>.apk` and `dist/NexShare-Root-v<version>.apk`.
 The build runs `aapt2 → javac → d8 → zipalign → apksigner` directly. A signing
 keystore is generated on first build and kept in `.tools/` (git-ignored).
 
+The security-test workflow can reuse a stable test signing key when these optional
+GitHub Actions secrets are configured: `NEXSHARE_TEST_KEYSTORE_BASE64` (the Base64
+contents of a PKCS#12/JKS-compatible Android signing keystore) and
+`NEXSHARE_TEST_KEYSTORE_PASSWORD`. Without them, CI creates a temporary signing key;
+remove the previous `com.nexshare.securitytest` test app before installing a later
+artifact. The production package `com.nexshare` is not replaced.
+
 ## Project layout
 
 ```
@@ -412,6 +447,27 @@ desktop/                     Windows debrid client (PowerShell, no install)
 libs/                        libtorrent4j jars + cloudflared + busybox (fetched by setup.ps1)
 ```
 
+## Fork maintenance notes
+
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.68** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+
+The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
+
+Local HTTPS uses a self-signed identity generated separately on each installation and stored in Android's private app directory. Use the app's certificate download (`/api/cert`) on a device that must trust local HTTPS/WebDAV. After upgrading from a build that shipped the old shared certificate, remove the old NexShare certificate from the client's trusted-root store and import the new one. Reinstalling the app or clearing its data also creates a new certificate. The private key is not included in the APK or repository.
+
+### v1.10.68 — live HLS and selective temporary storage
+
+- Replaced the unbounded HLS `EVENT` playlist with a sliding live playlist (45 visible segments, 45-segment deletion grace) so the LG player must refresh the manifest as playback advances.
+- Reduced the HLS target duration to 2 seconds for the 1-second segment cadence. HLS segment totals are now tracked cumulatively even when old segment files are removed, preserving the output-ahead limiter.
+- Added authenticated `/api/storage/temp/list` and `/api/storage/temp/delete` endpoints. They expose individual files only inside NexShare-owned temporary Torrent Player sessions, HLS session caches, and orphaned app-private torrent metadata. Active files are marked as protected; user downloads, shared metadata and personal files are excluded.
+- Added a dedicated Playback Center with separate Summary, Torrent, HLS/TV, Events and JSON views, plus a Temporary Storage app with search, category filters, selectable files and per-selection deletion.
+- The panel now treats a partial first piece and a stale TV HLS request stream as distinct warning states. HTTP success and bytes sent are not treated as proof of decoded playback.
+- CI now runs `node --check` on the embedded web UI before building the isolated test APK. This validates syntax and packaging only; playback still requires a physical LG test.
+
+## License status
+
+The upstream repository and this fork currently have no root-level `LICENSE` file. Public visibility on GitHub does not by itself grant permission to reuse or redistribute the original project code. Third-party components retain the licenses named in their notices; do not assume that the whole application is MIT, Apache-2.0, or another license until the copyright holders choose one.
+
 ## Notes & safety
 
 - `usesCleartextTraffic` is on because the server is plain HTTP on the LAN; keep the
@@ -420,3 +476,48 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 - The Root edition executes shell commands as uid 0 at your request. The terminal,
   app manager and installer act on the device with full privileges — use them as
   carefully as any root tool.
+
+
+### v1.10.56 — Nuvio diagnostic dashboard
+- Replace the raw text monitor with a compact playback dashboard showing the active file, swarm, contiguous download, FFmpeg output, HLS delivery and six-stage playback path.
+- Add a swipe-open technical drawer with full torrent/peer/piece/priority, FFmpeg, HLS/HTTP, cleanup and client details; include the native first-piece sample and raw API snapshot.
+- Add a local event timeline for source changes, request outcomes, metadata errors, first-piece availability, contiguous progress, FFmpeg state and HLS delivery.
+- Add copyable full diagnostic reports (snapshot + diagnosis + recent events), raw JSON copy, history reset and a pause/resume control for automatic polling.
+- Correct the metadata timeout control to the effective 5,000–7,000 ms range used by the Nuvio Legacy 2.0.8 request path. Manual refresh remains available when polling is paused.
+
+
+### v1.10.57 — Torrent startup priority and selection consistency
+- Replace the flat TOP_PRIORITY assignment across the whole addon window with a frontier gradient: current missing piece 7, next two 6, next three 5, and remaining look-ahead pieces at normal priority.
+- Keep the 64 MiB addon-only window and avoid native piece-deadline/sequential-range calls that were removed after device-specific native crashes.
+- Make addon file selection and native priority application one operation, eliminating the duplicate consecutive prioritizeFiles() update during stream startup.
+- Expose the active priority strategy in native piece diagnostics and distinguish "peers announce the first piece" from proof that they are actually uploading its blocks.
+- Add a stage-by-stage Nuvio failure matrix. These are targeted scheduling/consistency fixes; successful playback still requires runtime validation on Android and the physical LG TV.
+
+
+### v1.10.58 — First-piece queue telemetry and scrollable diagnostics
+- Add native download-queue inspection for the first six selected-file pieces. The monitor now shows whether the first piece is actually in libtorrent's partial download queue and how many blocks are finished, writing or requested.
+- Record bounded per-torrent PIECE_FINISHED and HASH_FAILED alert history, including the exact piece index, to expose repeated first-piece verification failures.
+- Split the stalled-first-piece diagnosis into three evidence-based states: not queued, queued with requests but no completed blocks, and actively receiving/writing blocks.
+- Rework the mobile diagnostic drawer to a fixed viewport-height layout with one dedicated inner scroll container, a fixed header, touch scrolling and no nested raw-JSON scroll area.
+- These are observability and usability changes. They make the next test conclusive about picker scheduling versus peer/block delivery; they do not claim to force unavailable blocks.
+
+
+### v1.10.59 — Fix repeated piece-window resets at multi-file boundaries
+- Correct the addon isolation watchdog: it previously inspected the selected file's final torrent piece as its reset sentinel. In multi-file torrents that piece can overlap the following file and is not a reliable indicator that the isolated window was reset.
+- Use an interior piece immediately after the active window as the sentinel, and only when it is strictly before the selected file's final boundary piece.
+- Record unexpected reset counts, sentinel piece/priority and last reset time in the native diagnostic report.
+- Keep the bounded 64 MiB window and normal-download priorities unchanged. This fixes a scheduler-maintenance flaw; successful playback still needs validation against a live swarm and the LG TV.
+
+
+### v1.10.60 — Absolute HLS segment URLs and playlist diagnostics
+- Serve each MPEG-TS segment using an absolute URL built from the incoming Host and forwarded protocol, so embedded players do not need to resolve root-relative media URIs.
+- Record the exact served playlist preview with auth tokens redacted, byte length, URI count, first segment URL, and HLS request host/path/range metadata.
+- Distinguish the case where a TV successfully fetches a playlist but never requests a segment from cases where HLS segment delivery actually fails.
+- These changes target playlist URI resolution/inspection; LG webOS playback still requires on-device verification.
+
+
+### v1.10.61 — Extension-bearing HLS routes for webOS
+- Expose the live playlist at `/api/hls/index.m3u8` and media segments at `/api/hls/segNNNNNN.ts`, while keeping the previous query-based route as a backward-compatible alias.
+- Normalize these extension-bearing routes into the same authenticated HLS handler and keep addon segment byte accounting intact.
+- Construct absolute segment URLs with visible `.ts` suffixes. This lets webOS identify the HLS transport from the media URL extension as recommended by LG's media-option guidance.
+- Keep the sanitized playlist preview and request host/protocol diagnostics introduced in 1.10.60.

@@ -6,8 +6,8 @@ the H.264/HEVC Annex-B bitstream filters used by the player.
 Source: https://github.com/yearsyan/ffmpeg-android-build (FFmpeg 8.1,
         commit a8029b6) with a minimal Android configuration.
 The build is without --enable-gpl and links only the LGPL FFmpeg
-libraries. The source code and build configuration are available on
-request from the NexShare project repository.
+libraries. The upstream source and Android build configuration are published at
+https://github.com/yearsyan/ffmpeg-android-build (commit a8029b6).
 
 FFmpeg is licensed under the GNU Lesser General Public License, version 2.1
 or later. The binary is invoked as a separate process; NexShare's Java code

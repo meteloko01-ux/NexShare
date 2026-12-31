@@ -22,6 +22,11 @@ public final class Settings {
         return c.getSharedPreferences("nexshare", Context.MODE_PRIVATE);
     }
 
+    /** Removes the reversible password left by older NexShare versions. */
+    public static void clearLegacyPassword(Context c) {
+        prefs(c).edit().remove("plainPass").apply();
+    }
+
     // ---------- login mode ----------
 
     /** "none" | "pin" | "password". Defaults to "pin"; migrates the old pinEnabled flag. */
@@ -95,33 +100,84 @@ public final class Settings {
         return prefs(c).getString("passHash", null) != null;
     }
 
-    public static void setPassword(Context c, String plain) {
-        String salt = randomHex(16);
-        prefs(c).edit()
-            .putString("passHash", salt + ":" + hash(salt, plain))
-            .putString("plainPass", plain)
-            .apply();
-    }
+    private static final int PASSWORD_HASH_ITERATIONS = 600000;
+    private static final String PASSWORD_HASH_SCHEME = "pbkdf2-sha256";
 
-    public static String plainPassword(Context c) {
-        return prefs(c).getString("plainPass", null);
+    public static void setPassword(Context c, String plain) {
+        if (plain == null) plain = "";
+        if (plain.length() > 1024) throw new IllegalArgumentException("Password is too long");
+        String salt = randomHex(16);
+        String encoded = PASSWORD_HASH_SCHEME + ":" + PASSWORD_HASH_ITERATIONS + ":" + salt
+            + ":" + pbkdf2Hash(salt, plain, PASSWORD_HASH_ITERATIONS);
+        prefs(c).edit().putString("passHash", encoded).remove("plainPass").apply();
     }
 
     public static boolean checkPassword(Context c, String plain) {
+        if (plain == null || plain.length() > 1024) return false;
         String stored = prefs(c).getString("passHash", null);
-        if (stored == null || plain == null) return false;
-        int i = stored.indexOf(':');
-        if (i < 0) return false;
-        String salt = stored.substring(0, i);
-        String expect = stored.substring(i + 1);
-        boolean ok = constantEquals(expect, hash(salt, plain));
-        if (ok) {
-            prefs(c).edit().putString("plainPass", plain).apply();
+        if (stored == null) return false;
+
+        // Current versioned PBKDF2 format: scheme:iterations:salt:hash
+        if (stored.startsWith(PASSWORD_HASH_SCHEME + ":")) {
+            String[] parts = stored.split(":", -1);
+            if (parts.length != 4) return false;
+            try {
+                int iterations = Integer.parseInt(parts[1]);
+                // Bound work requested by locally stored data to avoid accidental CPU exhaustion.
+                if (iterations < 100000 || iterations > 2000000) return false;
+                String actual = pbkdf2Hash(parts[2], plain, iterations);
+                return constantEquals(parts[3], actual);
+            } catch (RuntimeException e) {
+                return false;
+            }
         }
-        return ok;
+
+        // One-time compatibility path for v1.10.31 hashes (salt:repeated-SHA256).
+        int separator = stored.indexOf(':');
+        if (separator <= 0) return false;
+        String salt = stored.substring(0, separator);
+        String expected = stored.substring(separator + 1);
+        if (!constantEquals(expected, legacyHash(salt, plain))) return false;
+
+        // Successful legacy login upgrades the stored value immediately.
+        setPassword(c, plain);
+        return true;
     }
 
-    private static String hash(String salt, String plain) {
+    /** PBKDF2-HMAC-SHA256, one 32-byte block; compatible with Android API 24+. */
+    private static String pbkdf2Hash(String salt, String plain, int iterations) {
+        byte[] passwordBytes = ("NexShare password:" + plain).getBytes(StandardCharsets.UTF_8);
+        byte[] saltBytes = salt.getBytes(StandardCharsets.UTF_8);
+        byte[] block = new byte[saltBytes.length + 4];
+        System.arraycopy(saltBytes, 0, block, 0, saltBytes.length);
+        block[block.length - 4] = 0;
+        block[block.length - 3] = 0;
+        block[block.length - 2] = 0;
+        block[block.length - 1] = 1;
+        byte[] u = null;
+        byte[] aggregate = null;
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(passwordBytes, "HmacSHA256"));
+            u = mac.doFinal(block); // U1
+            aggregate = u.clone();
+            for (int round = 1; round < iterations; round++) {
+                u = mac.doFinal(u);
+                for (int i = 0; i < aggregate.length; i++) aggregate[i] ^= u[i];
+            }
+            return hex(aggregate);
+        } catch (Exception e) {
+            throw new RuntimeException("PBKDF2-HMAC-SHA256 unavailable", e);
+        } finally {
+            java.util.Arrays.fill(passwordBytes, (byte) 0);
+            java.util.Arrays.fill(block, (byte) 0);
+            if (u != null) java.util.Arrays.fill(u, (byte) 0);
+            if (aggregate != null) java.util.Arrays.fill(aggregate, (byte) 0);
+        }
+    }
+
+    /** Exact verifier retained only to migrate existing v1.10.31 password hashes. */
+    private static String legacyHash(String salt, String plain) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] cur = (salt + ":" + plain).getBytes(StandardCharsets.UTF_8);
@@ -239,11 +295,21 @@ public final class Settings {
     }
 
     public static boolean autoUpdateEnabled(Context c) {
-        return prefs(c).getBoolean("autoUpdate", true);
+        return prefs(c).getBoolean("autoUpdate", false);
     }
 
     public static void setAutoUpdateEnabled(Context c, boolean on) {
         prefs(c).edit().putBoolean("autoUpdate", on).apply();
+    }
+
+    /** UI language preference. New installations default to Brazilian Portuguese. */
+    public static String uiLanguage(Context c) {
+        return prefs(c).getString("uiLanguage", "pt-BR");
+    }
+
+    public static void setUiLanguage(Context c, String language) {
+        if (!"en".equals(language)) language = "pt-BR";
+        prefs(c).edit().putString("uiLanguage", language).apply();
     }
 
     public static String serverName(Context c) {
@@ -252,10 +318,10 @@ public final class Settings {
 
     // ---------- Nuvio / Debrid Addon settings ----------
 
-    /** Custom scraper URL for the Nuvio addon (default: torrentio.strem.fun). */
+    /** Custom scraper URL for the Nuvio addon; empty until the user configures a provider. */
     public static String addonScraperUrl(Context c) {
         String url = prefs(c).getString("addonScraperUrl", null);
-        if (url == null || url.trim().isEmpty()) return "https://torrentio.strem.fun";
+        if (url == null || url.trim().isEmpty()) return "";
         return normalizeScraperUrl(url);
     }
 
@@ -315,5 +381,37 @@ public final class Settings {
         if (ms < 5000) ms = 5000;
         if (ms > 120000) ms = 120000;
         prefs(c).edit().putInt("addonMetadataTimeoutMs", ms).apply();
+    }
+
+
+    /** Automatic deletion of addon-owned temporary torrent sessions after player inactivity. */
+    public static boolean addonAutoCleanupEnabled(Context c) {
+        return prefs(c).getBoolean("addonAutoCleanup", true);
+    }
+
+    public static void setAddonAutoCleanupEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("addonAutoCleanup", enabled).apply();
+    }
+
+    /** Seconds without HLS/player HTTP requests before an addon torrent is considered abandoned. */
+    public static int addonCleanupIdleSeconds(Context c) {
+        return prefs(c).getInt("addonCleanupIdleSeconds", 60);
+    }
+
+    public static void setAddonCleanupIdleSeconds(Context c, int seconds) {
+        if (seconds < 10) seconds = 10;
+        if (seconds > 1800) seconds = 1800;
+        prefs(c).edit().putInt("addonCleanupIdleSeconds", seconds).apply();
+    }
+
+    /** HLS data allowed ahead of TV consumption; stored on disk, not a RAM buffer. */
+    public static int addonHlsAheadLimitMiB(Context c) {
+        return prefs(c).getInt("addonHlsAheadLimitMiB", 128);
+    }
+
+    public static void setAddonHlsAheadLimitMiB(Context c, int mib) {
+        if (mib < 64) mib = 64;
+        if (mib > 256) mib = 256;
+        prefs(c).edit().putInt("addonHlsAheadLimitMiB", mib).apply();
     }
 }

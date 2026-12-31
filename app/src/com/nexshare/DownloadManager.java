@@ -22,6 +22,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /** Download Station: HTTP(S) downloads with pause/resume, plus BitTorrent via TorrentEngine. */
 public class DownloadManager {
@@ -29,28 +33,44 @@ public class DownloadManager {
     public static final int MAX_ACTIVE = 4;
 
     public static class Task {
-        public String id, type, url, name, dest, status, error, hash;
-        public long total = -1, done, speed, upSpeed, created;
-        public int peers, seeds;
+        public String id, type, url, name, dest, error, hash;
+        public volatile String status;
+        public volatile long total = -1, done, speed, upSpeed, created;
+        public volatile int peers, seeds;
         /** File index being streamed (Debrid); TorrentEngine.NO_STREAM when none. */
-        public int priorityFile = TorrentEngine.NO_STREAM;
-        public boolean prioApplied;
+        public volatile int priorityFile = TorrentEngine.NO_STREAM;
+        public volatile boolean prioApplied;
         /** Indices of the files to download; null = every file, empty = none. */
-        public int[] selected;
-        public boolean selectionApplied;
+        public volatile int[] selected;
+        public volatile boolean selectionApplied;
         /** True when the phone paused this torrent because the disk was almost full. */
-        public boolean spacePaused;
+        public volatile boolean spacePaused;
         /** True when the torrent was added by the Nuvio/Stremio addon (do not auto-offload it). */
-        public boolean fromAddon;
+        public volatile boolean fromAddon;
         /** Torrent Player session: never persisted, kept in an isolated folder and deleted on stop. */
-        public boolean ephemeral;
+        public volatile boolean ephemeral;
         /** True when this add reused an already-running task with the same info-hash. */
         public volatile boolean reused;
         /**
          * Held in metadata-only mode until the user (or the addon) chooses the files.
          * Nothing is downloaded while this is true and selected is still null.
          */
-        public boolean awaitingSelection;
+        public volatile boolean awaitingSelection;
+        /** Last real player request for a temporary addon-owned torrent. */
+        public volatile long addonLastAccess;
+        /** Per-piece isolation is used only for temporary addon playback, never normal downloads. */
+        public volatile boolean addonPieceIsolationReady;
+        public volatile boolean addonPieceIsolationDirty;
+        public volatile int addonPieceIsolationFile = TorrentEngine.NO_STREAM;
+        public volatile int addonPieceWindowStart = -1;
+        public volatile int addonPieceWindowEnd = -1;
+        public volatile int addonPieceWindowPieces;
+        public volatile long addonPieceWindowBytes;
+        /** Detect unexpected repeated resets of the isolated piece-priority window. */
+        public volatile int addonPieceIsolationResetCount;
+        public volatile int addonPieceIsolationSentinelPiece = -1;
+        public volatile String addonPieceIsolationSentinelPriority = "not_available";
+        public volatile long addonPieceIsolationLastResetAt;
         volatile boolean stop;
         Thread thread;
 
@@ -69,10 +89,23 @@ public class DownloadManager {
                     .put("status", status).put("error", error == null ? JSONObject.NULL : error)
                     .put("total", total).put("done", done).put("speed", speed).put("upSpeed", upSpeed)
                     .put("peers", peers).put("seeds", seeds).put("created", created)
-                    .put("eta", etaSeconds());
+                    .put("eta", etaSeconds()).put("priorityFile", priorityFile)
+                    .put("streaming", priorityFile >= 0);
                 if (hash != null) o.put("hash", hash);
                 if (fromAddon) o.put("fromAddon", true);
                 if (ephemeral) o.put("ephemeral", true);
+                if (fromAddon && ephemeral) {
+                    o.put("pieceIsolationReady", addonPieceIsolationReady);
+                    o.put("pieceWindowFile", addonPieceIsolationFile);
+                    o.put("pieceWindowStart", addonPieceWindowStart);
+                    o.put("pieceWindowEnd", addonPieceWindowEnd);
+                    o.put("pieceWindowPieces", addonPieceWindowPieces);
+                    o.put("pieceWindowBytes", addonPieceWindowBytes);
+                    o.put("pieceIsolationResetCount", addonPieceIsolationResetCount);
+                    o.put("pieceIsolationSentinelPiece", addonPieceIsolationSentinelPiece);
+                    o.put("pieceIsolationSentinelPriority", addonPieceIsolationSentinelPriority);
+                    o.put("pieceIsolationLastResetAt", addonPieceIsolationLastResetAt);
+                }
                 if (awaitingSelection) o.put("awaitingSelection", true);
                 if (selected != null) {
                     JSONArray sel = new JSONArray();
@@ -89,6 +122,8 @@ public class DownloadManager {
     private final Map<String, Task> tasks = new LinkedHashMap<>();
     private final File stateFile;
     private TorrentEngine torrents;
+    private ScheduledExecutorService torrentMaintenance;
+    private ScheduledFuture<?> torrentMaintenanceFuture;
 
     public static synchronized DownloadManager get(Context c) {
         if (instance == null) instance = new DownloadManager(c.getApplicationContext());
@@ -246,6 +281,51 @@ public class DownloadManager {
         return t;
     }
 
+    /**
+     * Creates an addon playback torrent with metadata-only and ephemeral flags set
+     * before libtorrent registers the handle. It is never written to downloads.json.
+     */
+    public synchronized Task addAddonTorrent(String magnet) throws IOException {
+        if (magnet == null || !magnet.startsWith("magnet:")) {
+            throw new IOException("magnet de addon invalido");
+        }
+        TorrentEngine engine = torrents();
+        String knownHash = engine.hashOf(magnet, null);
+        if (knownHash != null) {
+            Task existing = findByHash(knownHash);
+            if (existing != null) {
+                existing.reused = true;
+                if (existing.fromAddon && existing.ephemeral) {
+                    existing.addonLastAccess = System.currentTimeMillis();
+                }
+                return existing;
+            }
+        }
+
+        File base = playerDir();
+        Task task = newTask("torrent", magnet, base);
+        File targetDir = ephemeralSessionDir(task);
+        task.dest = targetDir.getAbsolutePath();
+        task.name = magnetName(magnet);
+        task.status = "metadata";
+        task.fromAddon = true;
+        task.ephemeral = true;
+        task.awaitingSelection = true;
+        task.addonLastAccess = System.currentTimeMillis();
+
+        try {
+            // Magnets are registered with DEFAULT_DONT_DOWNLOAD by TorrentEngine.add().
+            engine.add(task, magnet, null, targetDir);
+        } catch (IOException e) {
+            try { engine.remove(task, false); } catch (Throwable ignored) { }
+            deleteTree(targetDir);
+            throw e;
+        }
+        tasks.put(task.id, task);
+        save();
+        return task;
+    }
+
     /** Reference to a file that is currently being streamed from a torrent. */
     public static class StreamRef {
         private final TorrentEngine engine;
@@ -290,8 +370,44 @@ public class DownloadManager {
             return size;
         }
 
+        /** Refreshes the lease only while an actual player request is using the stream. */
+        public void touch() {
+            if (task.fromAddon && task.ephemeral) task.addonLastAccess = System.currentTimeMillis();
+        }
+
+        public String taskId() { return task.id; }
+
+        public void releaseIfEphemeral() {
+            DownloadManager.releaseEphemeralAddonTask(task);
+        }
+
+        /** Complete means all bytes from offset zero are verified and readable. */
         public boolean complete() {
-            return size <= 0 || downloaded() >= size;
+            return size <= 0 || contiguous(true) >= size;
+        }
+
+        /** Stable identity for a torrent/file pair; a shared pathname is not sufficient. */
+        public String identityKey() {
+            return (task.hash == null ? task.id : task.hash) + ":" + task.id + ":" + index + ":" + size;
+        }
+
+        public boolean isAddonEphemeral() {
+            return task.fromAddon && task.ephemeral;
+        }
+
+        public String status() {
+            return task.status == null ? "" : task.status;
+        }
+    }
+
+    public static void releaseEphemeralAddonTask(Task task) {
+        DownloadManager manager = instance;
+        if (manager != null && task != null) manager.releaseEphemeralAddonTaskInternal(task);
+    }
+
+    private synchronized void releaseEphemeralAddonTaskInternal(Task task) {
+        if (task != null && tasks.get(task.id) == task && task.fromAddon && task.ephemeral) {
+            remove(task.id, true);
         }
     }
 
@@ -306,21 +422,60 @@ public class DownloadManager {
             if (tasks.isEmpty()) return null;
             snapshot = new ArrayList<>(tasks.values());
         }
-        String path = file.getAbsolutePath();
-        Task owner = null;
-        for (Task t : snapshot) {
-            if (!"torrent".equals(t.type) || t.dest == null) continue;
-            String base = new File(t.dest).getAbsolutePath();
-            if (path.equals(base) || path.startsWith(base + File.separator)) { owner = t; break; }
-        }
-        if (owner == null) return null;
         TorrentEngine te = torrentEngine();
         if (te == null) return null;
-        int idx = te.indexOfFile(owner, path);
-        if (idx < 0) return null;
-        List<JSONObject> files = te.listFiles(owner);
-        long size = idx < files.size() ? files.get(idx).optLong("size", 0) : 0;
-        return new StreamRef(te, owner, idx, size);
+
+        String path = file.getAbsolutePath();
+        // Multiple torrents commonly share the same destination directory. The directory
+        // identifies only a candidate: it does NOT identify the torrent that owns this file.
+        // Check the exact relative file path against every candidate instead of stopping at
+        // the first task with the same destination, or we may stream another task's sparse/
+        // partially-written file and feed invalid bytes to FFmpeg.
+        StreamRef match = null;
+        for (Task candidate : snapshot) {
+            if (!"torrent".equals(candidate.type) || candidate.dest == null) continue;
+            String base = new File(candidate.dest).getAbsolutePath();
+            if (!(path.equals(base) || path.startsWith(base + File.separator))) continue;
+
+            int idx = te.indexOfFile(candidate, path);
+            if (idx < 0) continue;
+
+            List<JSONObject> files = te.listFiles(candidate);
+            if (idx >= files.size()) continue;
+            long size = files.get(idx).optLong("size", 0);
+            if (size <= 0) continue;
+            // The same absolute file path can exist in two torrents sharing a destination.
+            // In that case ownership is ambiguous; fail safely instead of streaming bytes
+            // while another torrent may be writing the same path.
+            if (match != null) return null;
+            match = new StreamRef(te, candidate, idx, size);
+        }
+        return match;
+    }
+
+    /**
+     * Builds a reference from the exact task and metainfo index selected by the addon.
+     * The shared destination path is not used to guess torrent ownership.
+     */
+    public synchronized StreamRef streamRef(Task task, int fileIndex) {
+        if (task == null || !"torrent".equals(task.type) || task.hash == null) return null;
+        TorrentEngine engine = torrentEngine();
+        if (engine == null) return null;
+        List<JSONObject> files = engine.listFiles(task);
+        if (fileIndex < 0 || fileIndex >= files.size()) return null;
+        JSONObject entry = files.get(fileIndex);
+        long size = entry.optLong("size", 0);
+        if (size <= 0) return null;
+        String fullPath = entry.optString("fullPath", "");
+        if (fullPath.isEmpty()) {
+            fullPath = new File(task.dest, entry.optString("path", "")).getAbsolutePath();
+        }
+        // Do not stream a path if another live torrent maps a different metainfo file to it.
+        for (Task other : new ArrayList<>(tasks.values())) {
+            if (other == task || !"torrent".equals(other.type) || other.dest == null) continue;
+            if (engine.indexOfFile(other, fullPath) >= 0) return null;
+        }
+        return new StreamRef(engine, task, fileIndex, size);
     }
 
     public synchronized Task getTask(String id) {
@@ -350,6 +505,71 @@ public class DownloadManager {
             return torrents();
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * Refreshes torrent status and streaming priorities even when no UI endpoint is polled.
+     * Without this worker, the first high-priority piece window never advanced during playback.
+     */
+    private void ensureTorrentMaintenance() {
+        synchronized (this) {
+            if (torrentMaintenance == null || torrentMaintenance.isShutdown()) {
+                torrentMaintenance = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread thread = new Thread(r, "NexShare-torrent-maintenance");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+            }
+            if (torrentMaintenanceFuture == null || torrentMaintenanceFuture.isCancelled()
+                    || torrentMaintenanceFuture.isDone()) {
+                torrentMaintenanceFuture = torrentMaintenance.scheduleWithFixedDelay(() -> {
+                    TorrentEngine engine;
+                    List<Task> snapshot;
+                    synchronized (DownloadManager.this) {
+                        engine = torrents;
+                        if (engine == null) return;
+                        snapshot = new ArrayList<>(tasks.values());
+                    }
+                    try { engine.refresh(snapshot); } catch (Throwable ignored) { }
+                    try { cleanupExpiredAddonStreams(snapshot); } catch (Throwable ignored) { }
+                }, 300L, 700L, TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    /**
+     * Expire only addon-owned ephemeral playback tasks after the configured period
+     * without a real player request. Stop dependent HLS/FFmpeg before deleting their files.
+     * Persistent downloads and the explicit file-picker flow are excluded.
+     */
+    private void cleanupExpiredAddonStreams(List<Task> snapshot) {
+        if (!Settings.addonAutoCleanupEnabled(ctx)) return;
+        long idleMs = Settings.addonCleanupIdleSeconds(ctx) * 1000L;
+        if (idleMs <= 0) return;
+        long now = System.currentTimeMillis();
+        List<String> expired = new ArrayList<>();
+        synchronized (this) {
+            for (Task task : snapshot) {
+                if (task == null || tasks.get(task.id) != task) continue;
+                if (!task.fromAddon || !task.ephemeral || task.addonLastAccess <= 0) continue;
+                if (now - task.addonLastAccess >= idleMs) expired.add(task.id);
+            }
+        }
+        for (String id : expired) {
+            LiveHls.stopForTask(id);
+            // Re-check the lease after stopping HLS: a concurrent Nuvio retry may
+            // have touched/reused this exact torrent while FFmpeg was shutting down.
+            synchronized (this) {
+                Task task = null;
+                for (Task candidate : tasks.values()) {
+                    if (id.equals(candidate.id)) { task = candidate; break; }
+                }
+                boolean stillExpired = task != null && task.fromAddon && task.ephemeral
+                    && task.addonLastAccess > 0
+                    && System.currentTimeMillis() - task.addonLastAccess >= idleMs;
+                if (stillExpired && !LiveHls.hasSessionForTask(id)) remove(id, true);
+            }
         }
     }
 
@@ -414,6 +634,33 @@ public class DownloadManager {
         if (t.ephemeral && deleteFiles) deleteTreeAsync(new File(t.dest));
     }
 
+    /**
+     * Immediately removes only Nuvio/addon-owned ephemeral torrents.
+     * Regular downloads and user-created Torrent Player sessions are never selected.
+     */
+    public int cleanupAddonEphemeralNow() {
+        List<String> ids = new ArrayList<>();
+        synchronized (this) {
+            for (Task task : tasks.values()) {
+                if (task != null && task.fromAddon && task.ephemeral) ids.add(task.id);
+            }
+        }
+        int removed = 0;
+        for (String id : ids) {
+            // FFmpeg must stop before the isolated session directory is recursively deleted.
+            LiveHls.stopForTask(id);
+            // Never delete the source directory if FFmpeg could not be stopped.
+            if (LiveHls.hasSessionForTask(id)) continue;
+            synchronized (this) {
+                Task task = tasks.get(id);
+                if (task != null && task.fromAddon && task.ephemeral) remove(id, true);
+                removed++;
+            }
+        }
+        synchronized (this) { cleanupOrphanTorrentMetadata(); }
+        return removed;
+    }
+
     /** Removes every Torrent Player task (and its partial files) without touching downloads. */
     public synchronized void cleanupEphemeral() {
         for (Task t : new ArrayList<>(tasks.values())) {
@@ -449,26 +696,39 @@ public class DownloadManager {
 
     public void shutdown() {
         LiveHls.stopAll();
+        TorrentEngine oldEngine;
+        ScheduledExecutorService oldMaintenance;
         synchronized (this) {
             cleanupEphemeral();
             for (Task t : tasks.values()) t.stop = true;
             save();
+            oldEngine = torrents;
+            torrents = null;
+            if (torrentMaintenanceFuture != null) {
+                torrentMaintenanceFuture.cancel(true);
+                torrentMaintenanceFuture = null;
+            }
+            oldMaintenance = torrentMaintenance;
+            torrentMaintenance = null;
         }
-        if (torrents != null) torrents.stop();
+        if (oldMaintenance != null) oldMaintenance.shutdownNow();
+        if (oldEngine != null) oldEngine.stop();
         cleanupPlayerFiles();
     }
 
     // ---------- internals ----------
 
-    private TorrentEngine torrents() throws IOException {
+    private synchronized TorrentEngine torrents() throws IOException {
         if (torrents == null) {
             try {
                 torrents = new TorrentEngine(ctx);
-                torrents.restore(tasks.values());
+                torrents.restore(new ArrayList<>(tasks.values()));
             } catch (Throwable e) {
+                torrents = null;
                 throw new IOException("BitTorrent unavailable: " + e.getMessage());
             }
         }
+        ensureTorrentMaintenance();
         return torrents;
     }
 

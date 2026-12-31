@@ -27,7 +27,14 @@ public class RootShell {
         if (!Flavor.ROOT) return false;
         if (available == null) {
             try {
-                available = MAIN.exec("id -u", 15000).trim().equals("0");
+                String[] lines = MAIN.exec("id -u", 15000).trim().split("\\r?\\n");
+                available = false;
+                for (String line : lines) {
+                    if ("0".equals(line.trim())) {
+                        available = true;
+                        break;
+                    }
+                }
             } catch (Exception e) {
                 available = false;
             }
@@ -47,7 +54,10 @@ public class RootShell {
                 return;
             }
         }
-        proc = new ProcessBuilder("su").redirectErrorStream(true).start();
+        // KernelSU (including LKM builds) may not handle a direct ProcessBuilder("su")
+        // invocation. Launch through Android's shell using the compatible exec wrapper.
+        proc = new ProcessBuilder("/system/bin/sh", "-c", "exec su")
+            .redirectErrorStream(true).start();
         stdin = proc.getOutputStream();
         stdout = proc.getInputStream();
     }
@@ -66,6 +76,9 @@ public class RootShell {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         long deadline = System.currentTimeMillis() + timeoutMs;
         byte[] buf = new byte[65536];
+        byte[] recent = new byte[m.length];
+        int recentCount = 0;
+        int recentPos = 0;
         while (true) {
             if (stdout.available() == 0) {
                 if (System.currentTimeMillis() > deadline) {
@@ -78,8 +91,9 @@ public class RootShell {
                     throw new IOException("root shell closed (su denied?)");
                 } catch (IllegalThreadStateException alive) {
                     try {
-                        Thread.sleep(5);
+                        Thread.sleep(3);
                     } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
                         throw new IOException("interrupted");
                     }
                     continue;
@@ -91,19 +105,26 @@ public class RootShell {
                 throw new IOException("root shell closed");
             }
             out.write(buf, 0, n);
-            if (endsWith(out, m)) {
+            // Keep only a rolling suffix for marker detection. Avoid converting/copying the
+            // entire screenshot-sized output buffer after every 64 KiB read.
+            for (int i = 0; i < n; i++) {
+                recent[recentPos] = buf[i];
+                recentPos = (recentPos + 1) % recent.length;
+                if (recentCount < recent.length) recentCount++;
+            }
+            if (recentCount == m.length && matchesSuffix(recent, recentPos, m)) {
                 byte[] all = out.toByteArray();
-                byte[] res = new byte[all.length - m.length];
-                System.arraycopy(all, 0, res, 0, res.length);
-                return res;
+                byte[] result = new byte[all.length - m.length];
+                System.arraycopy(all, 0, result, 0, result.length);
+                return result;
             }
         }
     }
 
-    private static boolean endsWith(ByteArrayOutputStream bo, byte[] suffix) {
-        if (bo.size() < suffix.length) return false;
-        byte[] b = bo.toByteArray();
-        for (int i = 0; i < suffix.length; i++) if (b[b.length - suffix.length + i] != suffix[i]) return false;
+    private static boolean matchesSuffix(byte[] ring, int start, byte[] suffix) {
+        for (int i = 0; i < suffix.length; i++) {
+            if (ring[(start + i) % ring.length] != suffix[i]) return false;
+        }
         return true;
     }
 

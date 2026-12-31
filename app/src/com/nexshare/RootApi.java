@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
@@ -62,7 +63,7 @@ public class RootApi {
 
     private void requireRoot() throws IOException {
         if (!Flavor.ROOT) throw new IOException("Requires NexShare Root edition");
-        if (!RootShell.available()) throw new IOException("Root permission not granted (grant in Magisk/SuperSU)");
+        if (!RootShell.available()) throw new IOException("Root permission not granted. Approve NexShare Root in KernelSU, Magisk, APatch or SuperSU.");
     }
 
     // ---------- terminal ----------
@@ -108,7 +109,7 @@ public class RootApi {
 
     private void screen(HttpServer.Request req, HttpServer.Response res) throws IOException {
         requireRoot();
-        // screencap writes a PNG to stdout; grab it over the root shell.
+        long captureStarted = System.currentTimeMillis();
         byte[] png;
         try {
             png = RootShell.main().execBytes("screencap -p 2>/dev/null", 15000);
@@ -116,12 +117,88 @@ public class RootApi {
             res.error(500, e.getMessage());
             return;
         }
-        if (png.length < 8 || (png[0] & 0xff) != 0x89 || png[1] != 'P') {
+        long captureMs = System.currentTimeMillis() - captureStarted;
+        if (png.length < 24 || (png[0] & 0xff) != 0x89 || png[1] != 'P') {
             res.error(500, "Failed to capture screen");
             return;
         }
-        res.header("Cache-Control", "no-store");
-        res.bytes(200, "image/png", png);
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(png, 0, png.length, bounds);
+        final int screenWidth = bounds.outWidth;
+        final int screenHeight = bounds.outHeight;
+        if (screenWidth <= 0 || screenHeight <= 0) {
+            res.error(500, "Invalid screenshot dimensions");
+            return;
+        }
+
+        String format = req.param("format");
+        boolean jpeg = "jpeg".equalsIgnoreCase(format) || "jpg".equalsIgnoreCase(format);
+        if (!jpeg) {
+            res.header("Cache-Control", "no-store, no-cache, must-revalidate");
+            res.header("X-Screen-Width", String.valueOf(screenWidth));
+            res.header("X-Screen-Height", String.valueOf(screenHeight));
+            res.header("X-Screen-Capture-Ms", String.valueOf(captureMs));
+            res.bytes(200, "image/png", png);
+            return;
+        }
+
+        int maxWidth = screenParam(req.param("w"), 1280, 480, 2048);
+        int quality = screenParam(req.param("q"), 72, 45, 90);
+        BitmapFactory.Options decode = new BitmapFactory.Options();
+        decode.inPreferredConfig = Bitmap.Config.RGB_565;
+        decode.inDither = true;
+        decode.inSampleSize = 1;
+        while (screenWidth / (decode.inSampleSize * 2) > maxWidth * 1.5
+                && decode.inSampleSize < 8) {
+            decode.inSampleSize *= 2;
+        }
+
+        long encodeStarted = System.currentTimeMillis();
+        Bitmap bitmap = BitmapFactory.decodeByteArray(png, 0, png.length, decode);
+        if (bitmap == null) {
+            res.error(500, "Could not decode screen capture");
+            return;
+        }
+        Bitmap output = bitmap;
+        try {
+            if (bitmap.getWidth() > maxWidth) {
+                int outHeight = Math.max(1, Math.round(bitmap.getHeight()
+                    * (maxWidth / (float) bitmap.getWidth())));
+                output = Bitmap.createScaledBitmap(bitmap, maxWidth, outHeight, true);
+            }
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream(
+                Math.max(32 * 1024, png.length / 4));
+            if (!output.compress(Bitmap.CompressFormat.JPEG, quality, encoded)) {
+                res.error(500, "JPEG encoding failed");
+                return;
+            }
+            byte[] jpg = encoded.toByteArray();
+            long encodeMs = System.currentTimeMillis() - encodeStarted;
+            res.header("Cache-Control", "no-store, no-cache, must-revalidate");
+            res.header("X-Screen-Width", String.valueOf(screenWidth));
+            res.header("X-Screen-Height", String.valueOf(screenHeight));
+            res.header("X-Screen-Image-Width", String.valueOf(output.getWidth()));
+            res.header("X-Screen-Image-Height", String.valueOf(output.getHeight()));
+            res.header("X-Screen-Capture-Ms", String.valueOf(captureMs));
+            res.header("X-Screen-Encode-Ms", String.valueOf(encodeMs));
+            res.header("X-Screen-Quality", String.valueOf(quality));
+            res.header("X-Screen-Bytes", String.valueOf(jpg.length));
+            res.bytes(200, "image/jpeg", jpg);
+        } finally {
+            if (output != bitmap) output.recycle();
+            bitmap.recycle();
+        }
+    }
+
+    private static int screenParam(String raw, int fallback, int min, int max) {
+        try {
+            int value = Integer.parseInt(raw == null ? "" : raw.trim());
+            return Math.max(min, Math.min(max, value));
+        } catch (Exception ignored) {
+            return fallback;
+        }
     }
 
     private void input(HttpServer.Request req, HttpServer.Response res) throws IOException {
