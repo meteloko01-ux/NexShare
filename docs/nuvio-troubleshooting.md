@@ -99,3 +99,10 @@ Interpretation:
 - First piece queued, requested > 0, finished/writing = 0 over repeated snapshots: requests are pending but blocks are not arriving; inspect peer choke/unchoke, request timeout and peer disconnect telemetry.
 - Finished/writing increases but `havePiece` remains false: the piece is still incomplete or its disk write/hash check has not completed.
 - Repeated `hash_failed` for the first piece: peers sent bytes, but the piece failed integrity verification and is being retried.
+
+
+## v1.10.59: piece-window sentinel correction
+
+The addon maintenance loop previously used the selected file's last torrent piece as a sentinel for a late native piece-priority reset. The last piece can overlap the next file in a multi-file torrent, so its effective priority is not a safe signal that the selected file's isolation was reset. A false positive could reapply IGNORE across the entire selected file and rebuild the 64 MiB window repeatedly while a piece was in flight.
+
+The sentinel now uses the first piece just beyond the active window, but only when that piece is strictly inside the selected file (before its final piece). The diagnostic report exposes `pieceIsolationResetCount`, `pieceIsolationSentinelPiece`, `pieceIsolationSentinelPriority` and `pieceIsolationLastResetAt`. A repeated-reset count means the native priorities changed unexpectedly after setup; zero means this reset loop was not observed during the capture.
