@@ -117,6 +117,9 @@ public class WebApi implements HttpServer.Handler {
     // HLS request telemetry: separates redirect failure from playlist/segment failures.
     private final AtomicInteger hlsPlaylistRequests = new AtomicInteger();
     private final AtomicInteger hlsSegmentRequests = new AtomicInteger();
+    private final AtomicInteger hls503PlaylistResponses = new AtomicInteger();
+    private final AtomicInteger hls503SegmentResponses = new AtomicInteger();
+    private volatile String lastHlsResponseReason = "";
     private volatile long lastHlsRequestAt;
     private volatile int lastHlsResponseStatus;
     private volatile String lastHlsRequest = "";
@@ -878,10 +881,20 @@ public class WebApi implements HttpServer.Handler {
         }
         lastHlsRequestAt = System.currentTimeMillis();
         lastHlsResponseStatus = 0;
+        lastHlsResponseReason = "";
     }
 
     private void completeHlsRequest(int status) {
+        completeHlsRequest(status, "");
+    }
+
+    private void completeHlsRequest(int status, String reason) {
         lastHlsResponseStatus = status;
+        lastHlsResponseReason = reason == null ? "" : reason;
+        if (status == 503) {
+            if (lastHlsRequest.contains("playlist")) hls503PlaylistResponses.incrementAndGet();
+            else if (lastHlsRequest.contains("segment")) hls503SegmentResponses.incrementAndGet();
+        }
     }
 
     /**
@@ -949,7 +962,7 @@ public class WebApi implements HttpServer.Handler {
                 // not a safe substitute because embedded players may stop polling it.
                 res.header("Retry-After", "1");
                 res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
-                completeHlsRequest(503);
+                completeHlsRequest(503, "playlist_first_segment_timeout");
                 res.error(503, "primeiro segmento HLS ainda não está pronto");
                 return;
             }
@@ -1015,7 +1028,7 @@ public class WebApi implements HttpServer.Handler {
             if (session.processAlive()) {
                 res.header("Retry-After", "1");
                 res.header("Cache-Control", "no-store");
-                completeHlsRequest(503);
+                completeHlsRequest(503, "segment_file_missing_after_wait");
                 res.error(503, "segmento ainda está sendo gerado");
             } else {
                 completeHlsRequest(410);
@@ -1030,7 +1043,7 @@ public class WebApi implements HttpServer.Handler {
                 res.header("Retry-After", "1");
                 res.header("Cache-Control", "no-store");
             }
-            completeHlsRequest(status);
+            completeHlsRequest(status, status == 503 ? "segment_zero_length" : "segment_empty_after_session_end");
             res.error(status, "segmento vazio ou ainda não finalizado");
             return;
         }
@@ -3918,6 +3931,9 @@ public class WebApi implements HttpServer.Handler {
         put(out, "lastHlsRequestAt", lastHlsRequestAt);
         put(out, "lastHlsRequest", lastHlsRequest);
         put(out, "lastHlsResponseStatus", lastHlsResponseStatus);
+        put(out, "hls503PlaylistResponses", hls503PlaylistResponses.get());
+        put(out, "hls503SegmentResponses", hls503SegmentResponses.get());
+        put(out, "lastHlsResponseReason", lastHlsResponseReason);
         put(out, "lastHlsUserAgent", lastHlsUserAgent);
         put(out, "lastHlsRequestPath", lastHlsRequestPath);
         put(out, "lastHlsRequestRange", lastHlsRequestRange);
@@ -4189,8 +4205,11 @@ public class WebApi implements HttpServer.Handler {
         addonBytesSentThisRequest.set(0);
         hlsPlaylistRequests.set(0);
         hlsSegmentRequests.set(0);
+        hls503PlaylistResponses.set(0);
+        hls503SegmentResponses.set(0);
         lastHlsRequestAt = 0L;
         lastHlsResponseStatus = 0;
+        lastHlsResponseReason = "";
         lastHlsRequest = "";
         lastHlsUserAgent = "";
         lastAddonStatus = "Pedido de reproducao recebido do Nuvio";
