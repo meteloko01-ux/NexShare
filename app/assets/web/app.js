@@ -4470,11 +4470,27 @@ function DebridHub(body, win) {
     };
     const segmentRequests = Number(r.hlsSegmentRequests || 0);
     const playlistSegments = Number(r.lastHlsPlaylistSegmentCount || 0);
+    const hlsUserAgent = String(r.lastHlsUserAgent || '');
+    const hlsUserAgentLower = hlsUserAgent.toLowerCase();
+    const manifestByGstreamer = hlsUserAgentLower.includes('gstreamer');
+    const manifestByNuvio = hlsUserAgentLower.includes('nuvio/');
     if (segments > 0 && delivered === 0 && hlsStatus === 200
         && Number(r.hlsPlaylistRequests || 0) > 0 && segmentRequests === 0) return {
-      level: 'warn', title: 'A TV recebeu a playlist, mas não pediu nenhum segmento',
-      reason: 'O NexShare respondeu HTTP 200 com uma playlist contendo ' + playlistSegments + ' URL(s) de segmento, mas a LG não fez nenhuma requisição de segmento. O gargalo agora está na interpretação/resolução das URLs pelo player, depois do download e da geração HLS.',
-      next: 'Nesta versão /play/index.m3u8 entra diretamente no fluxo HLS e elimina o salto intermediário /stream. Compare addonPlayNuvioRequests, addonPlayGstreamerRequests e lastHlsUserAgent: somente uma requisição GStreamer à playlist/segmentos comprova que o player nativo abriu o HLS.'
+      level: 'warn',
+      title: manifestByGstreamer
+        ? 'GStreamer recebeu o manifesto, mas não pediu segmentos'
+        : (manifestByNuvio
+          ? 'Nuvio validou o manifesto; player ainda não pediu segmentos'
+          : 'Manifesto servido, sem pedidos de segmentos'),
+      reason: (manifestByNuvio
+        ? 'O HTTP 200 da playlist veio do resolvedor Nuvio (' + hlsUserAgent + '), não prova que o player da TV abriu o manifesto. '
+        : (manifestByGstreamer
+          ? 'O GStreamer da LG recebeu o manifesto (' + hlsUserAgent + '), mas ainda não pediu nenhum segmento. '
+          : 'A playlist foi entregue, mas o último User-Agent não identifica Nuvio nem GStreamer (' + hlsUserAgent + '). '))
+        + 'A playlist anuncia ' + playlistSegments + ' URL(s) de segmento. Verifique o caminho e o User-Agent da requisição atual antes de atribuir a falha ao torrent ou ao FFmpeg.',
+      next: manifestByNuvio
+        ? 'Aguarde a abertura do player: o teste de origem do Nuvio não é o pedido de mídia. O caminho correto serve a playlist diretamente em /play/index.m3u8 e mantém os segmentos em /api/hls/segNNNNNN.ts.'
+        : 'Confira se o player pede /api/hls/segNNNNNN.ts; se pedir e houver erro HTTP, verifique token, sessão e resposta do segmento.'
     };
     if (segments > 0 && delivered === 0) return {
       level: 'warn', title: 'HLS gerado, mas ainda não entregue à TV',
