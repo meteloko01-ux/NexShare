@@ -3171,87 +3171,204 @@ function Terminal(body, win) {
 // ---------------------------------------------------------------- Screen mirror (root)
 
 function ScreenMirror(body, win) {
-  const img = el('img', { alt: 'Phone screen', draggable: false });
-  const stage = el('div', { class: 'scr-stage' }, el('div', { class: 'scr-msg', text: 'Connecting…' }));
+  const img = el('img', { alt: 'Live phone screen', draggable: false });
+  img.decoding = 'async';
+  img.draggable = false;
+  const stage = el('div', { class: 'scr-stage' }, el('div', { class: 'scr-msg', text: 'Connecting to phone…' }));
   const fps = el('span', { class: 'fps', text: '' });
-  const liveBtn = el('button', { class: 'btn', onclick: () => toggle() }, icon('play'), el('span', { text: 'Start Live' }));
-  const shotBtn = el('button', { class: 'btn', onclick: () => grab() }, icon('refresh'), el('span', { class: 'hide-sm', text: 'Capture' }));
-  const saveBtn = el('button', { class: 'btn', onclick: () => save() }, icon('download'), el('span', { class: 'hide-sm', text: 'Save' }));
-  const rateSel = el('select', { onchange: () => { st.interval = +rateSel.value; if (st.live) { stop(); start(); } }, style: { height: '30px', borderRadius: '7px', background: '#1b2330', color: '#d6dee8', border: '1px solid #2a3440' } },
-    ...[[700, 'Normal ~1.4 fps'], [400, 'Fast ~2.5 fps'], [1500, 'Battery Saver'], [250, 'Max Smooth (high battery)']].map(([v, l]) => el('option', { value: v, text: l })));
-  const tapChk = el('label', { style: { color: '#c4cfda', fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' } },
-    el('input', { type: 'checkbox', checked: true, onchange: e => st.control = e.target.checked }), 'Remote Control (Tap/Swipe)');
-  const bar = el('div', { class: 'scr-bar' }, liveBtn, shotBtn, rateSel, tapChk, el('span', { class: 'grow' }), fps, saveBtn);
-  const key = (label, code) => el('button', { title: label, onclick: () => sendKey(code) }, label === 'Back' ? icon('back') : label === 'Home' ? el('span', { text: '⬤', style: { fontSize: '12px' } }) : label === 'Recents' ? icon('max') : el('span', { text: label }));
-  const nav = el('div', { class: 'scr-nav' }, key('Back', 4), key('Home', 3), key('Recents', 187),
+  const state = el('span', { class: 'scr-state', text: 'Connecting…' });
+  const liveBtn = el('button', { class: 'btn primary', onclick: () => toggle() }, icon('pause'), el('span', { text: 'Stop Live' }));
+  const shotBtn = el('button', { class: 'btn', onclick: () => grab() }, icon('refresh'), el('span', { text: 'Capture now' }));
+  const saveBtn = el('button', { class: 'btn', onclick: () => save() }, icon('download'), el('span', { text: 'Save frame' }));
+  const presets = [
+    { id: 'smooth', label: 'Smooth · 1280 px', width: 1280, quality: 72, interval: 90 },
+    { id: 'balanced', label: 'Balanced · 1440 px', width: 1440, quality: 78, interval: 160 },
+    { id: 'sharp', label: 'High detail · 1920 px', width: 1920, quality: 84, interval: 260 },
+    { id: 'eco', label: 'Data saver · 720 px', width: 720, quality: 62, interval: 420 }
+  ];
+  const presetSel = el('select', {
+    class: 'scr-select',
+    onchange: () => {
+      const preset = presets.find(x => x.id === presetSel.value) || presets[0];
+      st.width = preset.width; st.quality = preset.quality; st.interval = preset.interval;
+      if (st.live) { stop(); start(); } else grab();
+    }
+  }, ...presets.map(p => el('option', { value: p.id, text: p.label })));
+  presetSel.value = 'smooth';
+  const tapChk = el('label', { class: 'scr-control-toggle' },
+    el('input', { type: 'checkbox', checked: true, onchange: e => st.control = e.target.checked }),
+    'Touch control'
+  );
+  const bar = el('div', { class: 'scr-bar' },
+    liveBtn, shotBtn, presetSel, tapChk,
+    el('span', { class: 'grow' }), state, fps, saveBtn
+  );
+  const key = (label, code) => el('button', { title: label, onclick: () => sendKey(code) },
+    label === 'Back' ? icon('back')
+      : label === 'Home' ? el('span', { text: '●', style: { fontSize: '12px' } })
+      : label === 'Recents' ? icon('max')
+      : el('span', { text: label })
+  );
+  const nav = el('div', { class: 'scr-nav' },
+    key('Back', 4), key('Home', 3), key('Recents', 187),
     el('button', { title: 'Power', onclick: () => sendKey(26) }, el('span', { text: '⏻' })),
-    el('button', { title: 'Volume +', onclick: () => sendKey(24) }, el('span', { text: '🔊' })),
-    el('button', { title: 'Volume −', onclick: () => sendKey(25) }, el('span', { text: '🔈' })));
+    el('button', { title: 'Volume up', onclick: () => sendKey(24) }, el('span', { text: '＋' })),
+    el('button', { title: 'Volume down', onclick: () => sendKey(25) }, el('span', { text: '−' }))
+  );
   body.append(el('div', { class: 'scr' }, bar, stage, nav));
 
-  const st = { live: false, interval: 700, control: true, busy: false, lastShot: null, natW: 0, natH: 0, lastT: 0, timer: null };
+  const st = {
+    live: false, interval: 90, width: 1280, quality: 72, control: true,
+    busy: false, lastShot: null, screenW: 0, screenH: 0, lastT: 0,
+    timer: null, controller: null, failures: 0, destroyed: false
+  };
 
   async function grab() {
-    if (st.busy) return;
+    if (st.busy || st.destroyed) return false;
     st.busy = true;
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    st.controller = controller;
     try {
-      const r = await fetch('/api/root/screen?t=' + Date.now(), { credentials: 'same-origin' });
+      const url = '/api/root/screen?format=jpeg&w=' + st.width + '&q=' + st.quality + '&t=' + Date.now();
+      const r = await fetch(url, {
+        credentials: 'same-origin', cache: 'no-store', signal: controller.signal
+      });
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
-        if (r.status === 401) { Auth.show(); stop(); return; }
-        throw new Error(j.error || r.status);
+        if (r.status === 401) { Auth.show(); stop(); return false; }
+        throw new Error(j.error || ('HTTP ' + r.status));
       }
       const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      if (st.lastShot) URL.revokeObjectURL(st.lastShot);
-      st.lastShot = url;
+      if (!blob.size) throw new Error('Empty screen frame');
+
+      const nativeW = Number(r.headers.get('X-Screen-Width') || 0);
+      const nativeH = Number(r.headers.get('X-Screen-Height') || 0);
+      if (nativeW > 0) st.screenW = nativeW;
+      if (nativeH > 0) st.screenH = nativeH;
+
+      const nextUrl = URL.createObjectURL(blob);
+      const previousUrl = st.lastShot;
       if (!img.parentElement) stage.replaceChildren(img);
-      img.src = url;
+      st.lastShot = nextUrl;
+      img.onload = () => {
+        if (previousUrl && previousUrl !== st.lastShot) URL.revokeObjectURL(previousUrl);
+        if (!st.screenW) st.screenW = img.naturalWidth;
+        if (!st.screenH) st.screenH = img.naturalHeight;
+      };
+      img.onerror = () => {
+        if (previousUrl) URL.revokeObjectURL(previousUrl);
+        state.textContent = 'Frame decode failed';
+      };
+      img.src = nextUrl;
+
       const now = performance.now();
-      if (st.lastT) fps.textContent = (1000 / (now - st.lastT)).toFixed(1) + ' fps';
+      const requestMs = Math.round(now - startedAt);
+      const captureMs = Number(r.headers.get('X-Screen-Capture-Ms') || 0);
+      const encodeMs = Number(r.headers.get('X-Screen-Encode-Ms') || 0);
+      const frameKb = Math.max(1, Math.round(blob.size / 1024));
+      if (st.lastT) {
+        const measuredFps = 1000 / Math.max(1, now - st.lastT);
+        fps.textContent = measuredFps.toFixed(1) + ' fps';
+      }
       st.lastT = now;
+      st.failures = 0;
+      state.textContent = (st.screenW || img.naturalWidth) + '×' + (st.screenH || img.naturalHeight)
+        + ' · ' + frameKb + ' KB · ' + requestMs + ' ms';
+      fps.title = 'Capture ' + captureMs + ' ms · JPEG ' + encodeMs + ' ms';
+      return true;
     } catch (e) {
-      if (!st.live) stage.replaceChildren(el('div', { class: 'scr-msg', text: 'Capture failed: ' + e.message }));
+      if (e.name === 'AbortError') return false;
+      st.failures = Math.min(6, st.failures + 1);
+      state.textContent = st.live ? 'Reconnecting… ' + e.message : 'Capture failed: ' + e.message;
+      if (!img.parentElement) stage.replaceChildren(el('div', { class: 'scr-msg', text: state.textContent }));
+      return false;
+    } finally {
+      st.busy = false;
+      if (st.controller === controller) st.controller = null;
     }
-    st.busy = false;
   }
+
   function start() {
+    if (st.destroyed || st.live) return;
     st.live = true;
-    liveBtn.replaceChildren(icon('pause'), el('span', { text: 'Stop' }));
-    const loop = async () => { if (!st.live) return; await grab(); if (st.live) st.timer = setTimeout(loop, st.interval); };
+    liveBtn.replaceChildren(icon('pause'), el('span', { text: 'Stop Live' }));
+    liveBtn.classList.add('primary');
+    const loop = async () => {
+      if (!st.live || st.destroyed) return;
+      await grab();
+      if (!st.live || st.destroyed) return;
+      const retryDelay = st.failures ? Math.min(2000, 250 * Math.pow(2, st.failures - 1)) : st.interval;
+      st.timer = setTimeout(loop, retryDelay);
+    };
     loop();
   }
+
   function stop() {
     st.live = false;
     clearTimeout(st.timer);
+    st.timer = null;
+    if (st.controller) st.controller.abort();
     liveBtn.replaceChildren(icon('play'), el('span', { text: 'Start Live' }));
+    liveBtn.classList.remove('primary');
     fps.textContent = '';
+    if (state.textContent.startsWith('Reconnecting…')) state.textContent = 'Live paused';
   }
+
   function toggle() { st.live ? stop() : start(); }
 
-  img.addEventListener('load', () => { st.natW = img.naturalWidth; st.natH = img.naturalHeight; });
   function mapCoord(ev) {
     const r = img.getBoundingClientRect();
-    return { x: Math.round((ev.clientX - r.left) / r.width * st.natW), y: Math.round((ev.clientY - r.top) / r.height * st.natH) };
+    if (!r.width || !r.height) return { x: 0, y: 0 };
+    const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+    const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+    return {
+      x: Math.round(x * Math.max(1, st.screenW || img.naturalWidth) - 1),
+      y: Math.round(y * Math.max(1, st.screenH || img.naturalHeight) - 1)
+    };
   }
+
   let down = null;
-  img.addEventListener('pointerdown', e => { if (st.control) { down = { ...mapCoord(e), t: Date.now() }; e.preventDefault(); } });
-  img.addEventListener('pointerup', async e => {
-    if (!st.control || !down) return;
-    const up = mapCoord(e);
-    const dist = Math.hypot(up.x - down.x, up.y - down.y);
-    try {
-      if (dist < 12 && Date.now() - down.t < 400) await sendInput({ type: 'tap', x: up.x, y: up.y });
-      else await sendInput({ type: 'swipe', x1: down.x, y1: down.y, x2: up.x, y2: up.y, ms: Math.min(800, Date.now() - down.t) });
-      setTimeout(grab, 120);
-    } catch (err) { toast(err.message); }
-    down = null;
+  img.addEventListener('pointerdown', e => {
+    if (!st.control || !st.screenW || !st.screenH) return;
+    down = { ...mapCoord(e), t: Date.now(), pointerId: e.pointerId };
+    try { img.setPointerCapture(e.pointerId); } catch (_) { }
+    e.preventDefault();
   });
-  async function sendInput(b) { await api('root/input', null, { method: 'POST', body: JSON.stringify(b) }); }
-  async function sendKey(code) { try { await sendInput({ type: 'key', key: String(code) }); setTimeout(grab, 150); } catch (e) { toast(e.message); } }
+  img.addEventListener('pointerup', async e => {
+    if (!st.control || !down || down.pointerId !== e.pointerId) return;
+    const up = mapCoord(e);
+    const duration = Date.now() - down.t;
+    const dist = Math.hypot(up.x - down.x, up.y - down.y);
+    const startPoint = down;
+    down = null;
+    try {
+      if (dist < 14 && duration < 500) {
+        await sendInput({ type: 'tap', x: up.x, y: up.y });
+      } else {
+        await sendInput({
+          type: 'swipe', x1: startPoint.x, y1: startPoint.y,
+          x2: up.x, y2: up.y, ms: Math.max(80, Math.min(1200, duration))
+        });
+      }
+      if (!st.live) setTimeout(() => grab(), 70);
+    } catch (err) { toast(err.message); }
+    try { img.releasePointerCapture(e.pointerId); } catch (_) { }
+  });
+  img.addEventListener('pointercancel', () => { down = null; });
+
+  async function sendInput(b) {
+    await api('root/input', null, { method: 'POST', body: JSON.stringify(b) });
+  }
+  async function sendKey(code) {
+    try {
+      await sendInput({ type: 'key', key: String(code) });
+      if (!st.live) setTimeout(() => grab(), 70);
+    } catch (e) { toast(e.message); }
+  }
   async function save() {
     if (!st.lastShot) return;
-    const a = el('a', { href: st.lastShot, download: 'screen-' + Date.now() + '.png' });
+    const a = el('a', { href: st.lastShot, download: 'nexshare-screen-' + Date.now() + '.jpg' });
     document.body.append(a); a.click(); a.remove();
   }
 
@@ -3259,17 +3376,28 @@ function ScreenMirror(body, win) {
     try {
       const s = await api('root/status');
       if (!s.root) {
+        stop();
         stage.replaceChildren(el('div', { class: 'scr-msg', text: s.flavor !== 'root'
-          ? 'Screen mirroring is only available on NexShare Root edition' : 'Root access required — approve NexShare Root in KernelSU, Magisk, APatch or SuperSU on the phone first' }));
-        [liveBtn, shotBtn, saveBtn].forEach(b => b.disabled = true);
+          ? 'Screen mirroring is only available on NexShare Root edition'
+          : 'Root access required — approve NexShare Root in KernelSU on the phone first' }));
+        [liveBtn, shotBtn, saveBtn, presetSel].forEach(b => b.disabled = true);
         return;
       }
-      await grab();
       start();
-    } catch (e) { stage.replaceChildren(el('div', { class: 'scr-msg', text: e.message })); }
+    } catch (e) {
+      stop();
+      stage.replaceChildren(el('div', { class: 'scr-msg', text: e.message }));
+    }
   })();
 
-  return { destroy() { stop(); if (st.lastShot) URL.revokeObjectURL(st.lastShot); } };
+  return {
+    destroy() {
+      st.destroyed = true;
+      stop();
+      if (st.lastShot) URL.revokeObjectURL(st.lastShot);
+      st.lastShot = null;
+    }
+  };
 }
 
 // ---------------------------------------------------------------- Package Center
@@ -5898,7 +6026,7 @@ const APPS = {
   player: { id: 'player', name: 'Media Player', ico: 'player', w: 1000, h: 600, mount: MediaPlayer },
   packagecenter: { id: 'packagecenter', name: 'Package Center', ico: 'packagecenter', w: 760, h: 580, mount: PackageCenter },
   terminal: { id: 'terminal', name: 'Terminal', ico: 'terminal', w: 820, h: 540, mount: Terminal, root: true },
-  screen: { id: 'screen', name: 'Screen Mirror', ico: 'screen', w: 520, h: 640, mount: ScreenMirror, root: true },
+  screen: { id: 'screen', name: 'Screen Mirror', ico: 'screen', w: 1100, h: 800, max: true, mount: ScreenMirror, root: true },
   wallpaper: { id: 'wallpaper', name: 'Wallpaper', ico: 'photos', w: 520, h: 640, mount: Wallpaper },
   remote: { id: 'remote', name: 'Remote Access', ico: 'remote', w: 660, h: 620, mount: RemoteAccess },
 };
