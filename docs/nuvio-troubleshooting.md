@@ -174,3 +174,34 @@ Nuvio source validation and the native player may request the same source separa
 The activity report now counts requests to the original `/play/index.m3u8` path by User-Agent (`addonPlayNuvioRequests` and `addonPlayGstreamerRequests`) and records the last method, User-Agent and Range. This separates Nuvio source validation from the request made by the LG native pipeline.
 
 This is a targeted handoff correction, not confirmed playback. The physical LG test must still show a GStreamer request followed by one or more `.ts` segment requests and nonzero HLS bytes delivered.
+
+
+## v1.10.67: serve HLS from the original player URL
+
+The v1.10.66 report exposed two limitations in the previous handoff and its
+telemetry: the original `/play/index.m3u8` request still returned HTTP 302
+to `/api/hls/index.m3u8`, and `addonPlayGstreamerRequests` was a cumulative
+counter while the last User-Agent field represented only the latest request.
+A nonzero lifetime counter therefore did not prove GStreamer participated
+in the current playback attempt.
+
+The current flow keeps a one-use `probe` token on the original
+`/play/index.m3u8` source URL. Nuvio's first `GET Range: bytes=0-63`
+consumes it and receives a small synthetic 206 response without starting
+libtorrent or FFmpeg. A later request to the same URL serves the actual
+HLS manifest directly with HTTP 200 and
+`application/vnd.apple.mpegurl`; the player no longer depends on following
+a 302 to the internal playlist endpoint. Absolute `.ts` segment URLs still
+use the authenticated HLS segment handler.
+
+For the next report, inspect `lastHlsRequestPath` and
+`lastHlsUserAgent` together:
+- `/addon/<key>/play/index.m3u8` plus Nuvio UA = source validation read.
+- The same path plus GStreamer UA = native player manifest read.
+- `hlsSegmentRequests > 0` and `hlsHttpBytesSent > 0` = the player reached
+  segment delivery; this still does not by itself prove decoded video frames.
+- A 503 with `playlist_first_segment_timeout` means verified contiguous
+  torrent bytes or FFmpeg output did not make a first segment within the
+  13.5-second startup window. Check `contiguousBytes`,
+  `ffmpegInputBytes`, `ffmpegOutputBytes`, `ffmpegError` and the partial
+  block queue before changing the torrent source.
