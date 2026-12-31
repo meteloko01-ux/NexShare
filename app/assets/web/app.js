@@ -4755,7 +4755,7 @@ function DebridHub(body, win) {
     children.push(addonMonitorPanel('HLS / REQUISIÇÕES / TV', [
       addonMonitorKV('Pedidos de playlist', r.hlsPlaylistRequests),
       addonMonitorKV('Pedidos de segmentos', r.hlsSegmentRequests),
-      addonMonitorKV('Playlists temporárias de espera', r.hlsStartupWaitingPlaylistResponses || 0),
+      addonMonitorKV('Espera pelo primeiro segmento', r.lastHlsStartupWaitMs != null ? (r.lastHlsStartupWaitMs + ' ms') : '—'),
       addonMonitorKV('503 playlist / segmento', (r.hls503PlaylistResponses || 0) + ' / ' + (r.hls503SegmentResponses || 0)),
       addonMonitorKV('Motivo da última resposta HLS', r.lastHlsResponseReason || '—'),
       addonMonitorKV('Último recurso pedido', r.lastHlsRequest),
