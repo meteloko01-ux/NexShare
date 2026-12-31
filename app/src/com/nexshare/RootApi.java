@@ -62,7 +62,7 @@ public class RootApi {
 
     private void requireRoot() throws IOException {
         if (!Flavor.ROOT) throw new IOException("Requires NexShare Root edition");
-        if (!RootShell.available()) throw new IOException("Root permission not granted (grant in Magisk/SuperSU)");
+        if (!RootShell.available()) throw new IOException("Root permission not granted. Approve NexShare Root in KernelSU, Magisk, APatch or SuperSU.");
     }
 
     // ---------- terminal ----------

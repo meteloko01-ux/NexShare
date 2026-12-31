@@ -27,7 +27,14 @@ public class RootShell {
         if (!Flavor.ROOT) return false;
         if (available == null) {
             try {
-                available = MAIN.exec("id -u", 15000).trim().equals("0");
+                String[] lines = MAIN.exec("id -u", 15000).trim().split("\\r?\\n");
+                available = false;
+                for (String line : lines) {
+                    if ("0".equals(line.trim())) {
+                        available = true;
+                        break;
+                    }
+                }
             } catch (Exception e) {
                 available = false;
             }
@@ -47,7 +54,10 @@ public class RootShell {
                 return;
             }
         }
-        proc = new ProcessBuilder("su").redirectErrorStream(true).start();
+        // KernelSU (including LKM builds) may not handle a direct ProcessBuilder("su")
+        // invocation. Launch through Android's shell using the compatible exec wrapper.
+        proc = new ProcessBuilder("/system/bin/sh", "-c", "exec su")
+            .redirectErrorStream(true).start();
         stdin = proc.getOutputStream();
         stdout = proc.getInputStream();
     }

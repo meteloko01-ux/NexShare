@@ -342,6 +342,11 @@ function notify(text) {
 
 // ---------------------------------------------------------------- window manager
 
+function syncMobileAppMode() {
+  const visible = [...WM.wins.values()].some(w => !w.minimized);
+  document.body.classList.toggle('app-open', visible);
+}
+
 const WM = {
   wins: new Map(),
   z: 100,
@@ -351,6 +356,7 @@ const WM = {
     if (w) { w.restore(); return w; }
     w = new Win(app);
     this.wins.set(app.id, w);
+    syncMobileAppMode();
     Taskbar.render();
     return w;
   },
@@ -395,11 +401,13 @@ class Win {
     this.el.classList.add('hidden');
     this.minimized = true;
     if (WM.active === this) WM.active = null;
+    syncMobileAppMode();
     Taskbar.render();
   }
   restore() {
     this.el.classList.remove('hidden');
     this.minimized = false;
+    syncMobileAppMode();
     this.focus();
   }
   toggleMax() {
@@ -421,6 +429,7 @@ class Win {
     this.el.remove();
     WM.wins.delete(this.app.id);
     if (WM.active === this) WM.active = null;
+    syncMobileAppMode();
     Taskbar.render();
   }
   drag() {
@@ -3144,7 +3153,7 @@ function Terminal(body, win) {
       if (!s.root) {
         out.append(el('div', { class: 'notice', text: s.flavor !== 'root'
           ? 'Terminal is only available on NexShare Root edition'
-          : 'Root access not granted — open NexShare on your phone and tap "Request root permission" (requires Magisk/SuperSU)' }));
+          : 'Root access not granted — open NexShare on your phone and approve the request in KernelSU, Magisk, APatch or SuperSU' }));
         input.disabled = true;
         return;
       }
@@ -3251,7 +3260,7 @@ function ScreenMirror(body, win) {
       const s = await api('root/status');
       if (!s.root) {
         stage.replaceChildren(el('div', { class: 'scr-msg', text: s.flavor !== 'root'
-          ? 'Screen mirroring is only available on NexShare Root edition' : 'Root access required — grant root permission in the mobile app first' }));
+          ? 'Screen mirroring is only available on NexShare Root edition' : 'Root access required — approve NexShare Root in KernelSU, Magisk, APatch or SuperSU on the phone first' }));
         [liveBtn, shotBtn, saveBtn].forEach(b => b.disabled = true);
         return;
       }

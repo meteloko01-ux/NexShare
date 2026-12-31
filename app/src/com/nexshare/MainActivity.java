@@ -351,7 +351,7 @@ public class MainActivity extends Activity {
             rootBtn.setOnClickListener(v -> new Thread(() -> {
                 RootShell.resetCheck();
                 boolean ok = RootShell.available();
-                runOnUiThread(() -> rootState.setText(tr(ok ? "✓ Root access granted — Terminal, screen mirror and package installer enabled" : "Root not granted (tap Grant in Magisk/SuperSU)")));
+                runOnUiThread(() -> rootState.setText(tr(ok ? "✓ Root access granted — Terminal, screen mirror and package installer enabled" : "Root not granted (tap Allow in KernelSU/Magisk/APatch/SuperSU)")));
             }).start());
             rootCard.addView(rootBtn);
             new Thread(() -> {
@@ -818,7 +818,7 @@ public class MainActivity extends Activity {
                 case "NexShare Root Edition": return "NexShare — Edição Root";
                 case "Request root permission": return "Solicitar permissão Root";
                 case "✓ Root access granted — Terminal, screen mirror and package installer enabled": return "✓ Acesso Root concedido — Terminal, espelhamento de tela e instalador de pacotes ativados";
-                case "Root not granted (tap Grant in Magisk/SuperSU)": return "Acesso Root não concedido (toque em Permitir no Magisk/SuperSU)";
+                case "Root not granted (tap Allow in KernelSU/Magisk/APatch/SuperSU)": return "Acesso Root não concedido (autorize no KernelSU, Magisk ou APatch)";
                 case "Root not granted (tap button below to request)": return "Acesso Root não concedido (toque no botão abaixo para solicitar)";
                 case "App Version & Updates": return "Versão do aplicativo e atualizações";
                 case "Installed: v": return "Instalado: v";
