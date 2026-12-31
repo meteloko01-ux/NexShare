@@ -161,6 +161,15 @@ public class WebApi implements HttpServer.Handler {
     @Override
     public void handle(HttpServer.Request req, HttpServer.Response res) throws IOException {
         String p = req.path;
+        if (p != null && p.startsWith("/api/hls/")) {
+            String resource = p.substring("/api/hls/".length());
+            if ("index.m3u8".equals(resource) || isHlsSegmentName(resource)) {
+                req.query.put("_nx_original_path", java.util.Collections.singletonList(p));
+                req.query.put("file", java.util.Collections.singletonList(resource));
+                req.path = "/api/hls";
+                p = req.path;
+            }
+        }
         if (p.equals("/addon") || p.startsWith("/addon/")) {
             if (handleAddon(req, res, p)) return;
         }
@@ -809,8 +818,8 @@ public class WebApi implements HttpServer.Handler {
             return;
         }
         String token = getOrCreateStreamToken();
-        String playlist = "/api/hls?session=" + encodeQuery(session.id)
-            + "&file=index.m3u8&token=" + encodeQuery(token);
+        String playlist = "/api/hls/index.m3u8?session=" + encodeQuery(session.id)
+            + "&token=" + encodeQuery(token);
         JSONObject o = new JSONObject();
         put(o, "session", session.id);
         put(o, "playlist", playlist);
@@ -851,7 +860,9 @@ public class WebApi implements HttpServer.Handler {
             (segment ? "segment " + name : "invalid resource"));
         String ua = req == null ? null : req.header("user-agent");
         lastHlsUserAgent = ua == null ? "" : ua.substring(0, Math.min(ua.length(), 180));
-        lastHlsRequestPath = req == null || req.path == null ? "" : req.path;
+        String originalHlsPath = req == null ? null : req.param("_nx_original_path");
+        lastHlsRequestPath = originalHlsPath != null ? originalHlsPath
+            : (req == null || req.path == null ? "" : req.path);
         String range = req == null ? null : req.header("range");
         lastHlsRequestRange = range == null ? "" : range.substring(0, Math.min(range.length(), 120));
         String host = req == null ? null : req.header("host");
@@ -953,8 +964,8 @@ public class WebApi implements HttpServer.Handler {
                 String trimmed = line.trim();
                 if (isHlsSegmentName(trimmed)) {
                     StringBuilder segmentUrl = new StringBuilder(origin)
-                        .append("/api/hls?session=").append(encodeQuery(session.id))
-                        .append("&file=").append(encodeQuery(trimmed))
+                        .append("/api/hls/").append(trimmed)
+                        .append("?session=").append(encodeQuery(session.id))
                         .append("&token=").append(encodeQuery(token));
                     if (addonPlayback) segmentUrl.append("&addon=1");
                     String absoluteUrl = segmentUrl.toString();
@@ -4397,8 +4408,8 @@ public class WebApi implements HttpServer.Handler {
         lastAddonSourceExists = source.isFile();
         lastAddonSourceLength = source.isFile() ? source.length() : 0;
         String token = getOrCreateStreamToken();
-        String playlist = "/api/hls?session=" + encodeQuery(session.id)
-            + "&file=index.m3u8&token=" + encodeQuery(token) + "&addon=1";
+        String playlist = "/api/hls/index.m3u8?session=" + encodeQuery(session.id)
+            + "&token=" + encodeQuery(token) + "&addon=1";
         lastAddonStatus = "Sessão HLS iniciada; aguardando primeiro segmento";
         lastAddonError = "";
         res.header("Location", playlist);
