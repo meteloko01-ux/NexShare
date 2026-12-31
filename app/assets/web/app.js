@@ -4468,6 +4468,14 @@ function DebridHub(body, win) {
       reason: 'O FFmpeg recebeu ' + fmtSize(input) + ', mas ainda não produziu saída HLS.',
       next: ffErr ? 'Verifique o erro nativo do FFmpeg.' : 'Pode estar analisando o container/codecs; observe a evolução por alguns segundos.'
     };
+    const segmentRequests = Number(r.hlsSegmentRequests || 0);
+    const playlistSegments = Number(r.lastHlsPlaylistSegmentCount || 0);
+    if (segments > 0 && delivered === 0 && hlsStatus === 200
+        && Number(r.hlsPlaylistRequests || 0) > 0 && segmentRequests === 0) return {
+      level: 'warn', title: 'A TV recebeu a playlist, mas não pediu nenhum segmento',
+      reason: 'O NexShare respondeu HTTP 200 com uma playlist contendo ' + playlistSegments + ' URL(s) de segmento, mas a LG não fez nenhuma requisição de segmento. O gargalo agora está na interpretação/resolução das URLs pelo player, depois do download e da geração HLS.',
+      next: 'A 1.10.60 passa a entregar URLs absolutas para cada segmento e registra o corpo da playlist sem o token. Confira a primeira URL e o preview para confirmar que a TV recebeu um endereço completo.'
+    };
     if (segments > 0 && delivered === 0) return {
       level: 'warn', title: 'HLS gerado, mas ainda não entregue à TV',
       reason: 'O FFmpeg já produziu segmentos, mas ainda não há bytes de segmento registrados como entregues ao cliente.',
