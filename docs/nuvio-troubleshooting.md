@@ -129,3 +129,12 @@ The LG log showed an HTTP 503 at approximately the 15-second startup boundary wh
 The HLS muxer now uses `temp_file+split_by_time` with the existing 2-second segment target. This keeps video in stream-copy mode but allows segment boundaries between keyframes, so the first segment can be published without waiting for a distant keyframe. This can affect seeking and some players' handling of non-keyframe segment boundaries, so physical LG playback remains the final validation.
 
 The addon report also counts historical HTTP 503 responses separately for playlist and segment requests, and exposes `lastHlsResponseReason` (`playlist_first_segment_timeout`, `segment_file_missing_after_wait`, or `segment_zero_length`). This prevents a later HTTP 200/206 from hiding an earlier startup 503.
+
+
+## v1.10.63: keep the LG player alive while piece zero is downloading
+
+The 1.10.62 report showed a valid active partial-piece transfer (100 blocks complete, 24 requested, peers advertising piece zero) while FFmpeg correctly waited for verified contiguous bytes. Returning HTTP 503 after a 15-second playlist wait turned this ordinary torrent startup delay into Nuvio's fatal `300 Network Error`.
+
+The HLS handler now waits only 2.5 seconds for a real first segment. If it is still unavailable but FFmpeg remains alive, NexShare replies HTTP 200 with a temporary `EVENT` Media Playlist (no `ENDLIST`) instead of 503. The LG/GStreamer client can reload the same playlist until FFmpeg appends actual completed segments. Once the first segment is present, the normal playlist body is served unchanged. HTTP 502 remains reserved for an FFmpeg process that has actually exited.
+
+The monitor separately counts temporary waiting playlists and 503 responses for playlist/segment requests. This change does not bypass torrent piece verification or feed incomplete bytes to FFmpeg.
