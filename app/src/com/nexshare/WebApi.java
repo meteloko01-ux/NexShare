@@ -3461,11 +3461,11 @@ public class WebApi implements HttpServer.Handler {
             addonStreams(req, res, tail, key);
             return true;
         }
-        if (tail.equals("/stream")) {
+        if (tail.equals("/stream") || tail.equals("/stream/index.m3u8")) {
             addonStreamFile(req, res, key);
             return true;
         }
-        if (tail.equals("/play")) {
+        if (tail.equals("/play") || tail.equals("/play/index.m3u8")) {
             addonPlay(req, res, key);
             return true;
         }
@@ -3727,7 +3727,7 @@ public class WebApi implements HttpServer.Handler {
                         o.put("behaviorHints", merged);
                         // Always go through /play: it mints a one-use token so Nuvio's
                         // Range: bytes=0-63 source check cannot start a real torrent session.
-                        StringBuilder u = new StringBuilder(base).append("/addon/").append(key).append("/play?h=").append(hash);
+                        StringBuilder u = new StringBuilder(base).append("/addon/").append(key).append("/play/index.m3u8?h=").append(hash);
                         int fidx = st.optInt("fileIdx", -1);
                         if (fidx >= 0) u.append("&i=").append(fidx);
                         // Torrentio resolves peers through these trackers; without them the phone
@@ -4121,7 +4121,7 @@ public class WebApi implements HttpServer.Handler {
         } catch (Exception ignored) { }
         String probeToken = newAddonProbeToken();
         StringBuilder u = new StringBuilder(addonBase(req))
-            .append("/addon/").append(key).append("/stream?h=").append(hash)
+            .append("/addon/").append(key).append("/stream/index.m3u8?h=").append(hash)
             .append("&probe=").append(probeToken);
         if (want >= 0) u.append("&i=").append(want);
         for (String raw : req.params("tr")) {
