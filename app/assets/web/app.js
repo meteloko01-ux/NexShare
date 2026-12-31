@@ -5729,6 +5729,7 @@ function TemporaryStorage(body, win) {
       const r = await api('storage/temp/delete', null, { method: 'POST', body: JSON.stringify({ ids: ids }) });
       selected.clear();
       toast((r.deleted || 0) + ' arquivo(s) excluído(s) · ' + fmtSize(r.freedBytes || 0) + ' liberados');
+      busy = false;
       await load();
       if (r.blocked) toast(r.blocked + ' item(ns) foram preservados por estarem em uso', 5000);
     } catch (e) {
