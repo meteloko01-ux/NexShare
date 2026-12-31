@@ -4389,7 +4389,7 @@ function DebridHub(body, win) {
     const recentSegmentDelivery = hlsRequestAt > 0
       && Date.now() - hlsRequestAt < 12000
       && hlsStatus === 200
-      && /seg\\d+\\.ts(?:[?#]|$)/i.test(lastSegmentPath)
+      && /seg\d+\.ts(?:[?#]|$)/i.test(lastSegmentPath)
       && Number(r.hlsSegmentRequests || 0) > 0;
     if (delivered > 0 && segments > 0 && recentSegmentDelivery
         && r.hlsProcessAlive && !/aguardando a TV consumir HLS/i.test(ffErr)) return {
