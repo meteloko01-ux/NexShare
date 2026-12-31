@@ -4474,7 +4474,7 @@ function DebridHub(body, win) {
         && Number(r.hlsPlaylistRequests || 0) > 0 && segmentRequests === 0) return {
       level: 'warn', title: 'A TV recebeu a playlist, mas não pediu nenhum segmento',
       reason: 'O NexShare respondeu HTTP 200 com uma playlist contendo ' + playlistSegments + ' URL(s) de segmento, mas a LG não fez nenhuma requisição de segmento. O gargalo agora está na interpretação/resolução das URLs pelo player, depois do download e da geração HLS.',
-      next: 'A 1.10.61 passa a expor a extensão .m3u8 no caminho da playlist e .ts nos segmentos, além de usar URLs absolutas e registrar o corpo da playlist sem o token. Confira a primeira URL e o preview para confirmar que a TV recebeu um endereço completo.'
+      next: 'O NexShare agora anuncia .m3u8 já na URL inicial do addon e mantém a extensão nos dois redirecionamentos (/play/index.m3u8 → /stream/index.m3u8 → /api/hls/index.m3u8). Compare o caminho inicial com o User-Agent: o GET de validação do Nuvio não é, sozinho, prova de que o GStreamer abriu os segmentos.'
     };
     if (segments > 0 && delivered === 0) return {
       level: 'warn', title: 'HLS gerado, mas ainda não entregue à TV',
