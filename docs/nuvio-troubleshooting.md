@@ -147,3 +147,12 @@ The 1.10.63 capture showed that LG/GStreamer fetched two temporary EVENT playlis
 The server no longer returns an empty startup playlist. It keeps the initial playlist request open for up to 13.5 seconds and responds only after FFmpeg has atomically published a real first segment. This stays below the approximately 15-second player network timeout observed in the capture. If no segment exists by then, a specific 503 is returned with the measured startup wait; the monitor exposes `lastHlsStartupWaitMs` and counts playlist/segment 503s separately.
 
 The FFmpeg HLS target was reduced from 2 seconds to 1 second (still with `split_by_time` and video stream-copy) to make the first complete segment available sooner. No unverified torrent blocks are passed to FFmpeg.
+
+
+## v1.10.65: advertise HLS on the URL Nuvio actually hands to the player
+
+The 1.10.64 report showed a single GET to `/api/hls/index.m3u8` with User-Agent `Nuvio/1.0 (webOS)`, followed by zero GStreamer segment requests, even though FFmpeg had produced 74 segments. This is consistent with Nuvio Legacy 2.0.8 validating a redirected URL but retaining the original source URL for the native player.
+
+Nuvio 2.0.8's webOS media-load path distinguishes HLS by the `.m3u8` URL suffix. Its CDN redirect cache intentionally does not store same-host/local redirects, so the NexShare LAN redirect chain cannot be relied upon to replace the original URL before playback. In 1.10.65 the addon manifest now advertises `/play/index.m3u8`; the first redirect retains that suffix as `/stream/index.m3u8`, then reaches the existing `/api/hls/index.m3u8` playlist. Both old extensionless routes remain supported for saved links. The one-use `probe` behavior is preserved.
+
+This targets the URL handed to uMS, not just the final HTTP playlist. Validation still requires a physical LG test: the expected next report is a GStreamer request to the playlist followed by one or more `.ts` segment requests and nonzero HLS bytes delivered.
