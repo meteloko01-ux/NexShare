@@ -121,6 +121,18 @@ public class WebApi implements HttpServer.Handler {
     private volatile int lastHlsResponseStatus;
     private volatile String lastHlsRequest = "";
     private volatile String lastHlsUserAgent = "";
+    private volatile String lastHlsRequestPath = "";
+    private volatile String lastHlsRequestRange = "";
+    private volatile String lastHlsRequestHost = "";
+    private volatile String lastHlsRequestForwardedProto = "";
+    private volatile String lastHlsRequestRefererPath = "";
+    private volatile long lastHlsPlaylistBytes;
+    private volatile int lastHlsPlaylistSegmentCount;
+    private volatile String lastHlsPlaylistFirstSegmentUrl = "";
+    private volatile String lastHlsPlaylistPreview = "";
+    private volatile String lastHlsPlaylistContentType = "application/vnd.apple.mpegurl";
+    private volatile boolean lastHlsPlaylistHasHeader;
+    private volatile boolean lastHlsPlaylistHasExtInf;
 
     public WebApi(Context ctx, HttpServer[] serverRef) {
         this.ctx = ctx.getApplicationContext();
@@ -839,6 +851,20 @@ public class WebApi implements HttpServer.Handler {
             (segment ? "segment " + name : "invalid resource"));
         String ua = req == null ? null : req.header("user-agent");
         lastHlsUserAgent = ua == null ? "" : ua.substring(0, Math.min(ua.length(), 180));
+        lastHlsRequestPath = req == null || req.path == null ? "" : req.path;
+        String range = req == null ? null : req.header("range");
+        lastHlsRequestRange = range == null ? "" : range.substring(0, Math.min(range.length(), 120));
+        String host = req == null ? null : req.header("host");
+        lastHlsRequestHost = host == null ? "" : host.substring(0, Math.min(host.length(), 180));
+        String forwardedProto = req == null ? null : req.header("x-forwarded-proto");
+        lastHlsRequestForwardedProto = forwardedProto == null ? "" : forwardedProto.substring(0, Math.min(forwardedProto.length(), 40));
+        String referer = req == null ? null : req.header("referer");
+        if (referer == null) lastHlsRequestRefererPath = "";
+        else {
+            int queryStart = referer.indexOf('?');
+            lastHlsRequestRefererPath = referer.substring(0,
+                Math.min(queryStart >= 0 ? queryStart : referer.length(), 240));
+        }
         lastHlsRequestAt = System.currentTimeMillis();
         lastHlsResponseStatus = 0;
     }
@@ -853,6 +879,24 @@ public class WebApi implements HttpServer.Handler {
      * Do not return a zero-segment EVENT playlist: some embedded TV players
      * treat it as a terminal source and do not retry after the first load.
      */
+    /** Returns an absolute origin URL so embedded HLS clients need not resolve root-relative URIs. */
+    private String hlsAbsoluteOrigin(HttpServer.Request req) {
+        String host = req == null ? null : req.header("host");
+        if (host == null || host.trim().isEmpty()) host = MdnsResponder.HOST + ":" + ServerService.PORT;
+        String proto = req == null ? null : req.header("x-forwarded-proto");
+        if (proto != null && proto.contains(",")) proto = proto.substring(0, proto.indexOf(',')).trim();
+        if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+            proto = req != null && req.isSecure ? "https" : "http";
+        }
+        return proto.toLowerCase(Locale.ROOT) + "://" + host.trim();
+    }
+
+    private static String sanitizeHlsPlaylist(String value) {
+        if (value == null) return "";
+        String clean = value.replaceAll("(?i)([?&]token=)[^&\\s]+", "$1[redacted]");
+        return clean.length() > 2400 ? clean.substring(0, 2400) : clean;
+    }
+
     private void hls(HttpServer.Request req, HttpServer.Response res) throws IOException {
         String name = req.param("file");
         if (name == null || name.isEmpty()) name = "index.m3u8";
@@ -901,20 +945,34 @@ public class WebApi implements HttpServer.Handler {
 
             boolean addonPlayback = "1".equals(req.param("addon"));
             String token = getOrCreateStreamToken();
-            StringBuilder body = new StringBuilder(playlist.length() + 256);
+            String origin = hlsAbsoluteOrigin(req);
+            StringBuilder body = new StringBuilder(playlist.length() + 512);
+            int segmentUris = 0;
+            String firstSegmentUrl = "";
             for (String line : playlist.split("\n", -1)) {
                 String trimmed = line.trim();
                 if (isHlsSegmentName(trimmed)) {
-                    body.append("/api/hls?session=").append(encodeQuery(session.id))
+                    StringBuilder segmentUrl = new StringBuilder(origin)
+                        .append("/api/hls?session=").append(encodeQuery(session.id))
                         .append("&file=").append(encodeQuery(trimmed))
                         .append("&token=").append(encodeQuery(token));
-                    if (addonPlayback) body.append("&addon=1");
+                    if (addonPlayback) segmentUrl.append("&addon=1");
+                    String absoluteUrl = segmentUrl.toString();
+                    if (firstSegmentUrl.isEmpty()) firstSegmentUrl = absoluteUrl;
+                    body.append(absoluteUrl);
+                    segmentUris++;
                 } else {
                     body.append(line);
                 }
                 body.append('\n');
             }
             String playlistBody = body.toString();
+            lastHlsPlaylistBytes = playlistBody.getBytes(StandardCharsets.UTF_8).length;
+            lastHlsPlaylistSegmentCount = segmentUris;
+            lastHlsPlaylistFirstSegmentUrl = sanitizeHlsPlaylist(firstSegmentUrl);
+            lastHlsPlaylistPreview = sanitizeHlsPlaylist(playlistBody);
+            lastHlsPlaylistHasHeader = playlistBody.startsWith("#EXTM3U");
+            lastHlsPlaylistHasExtInf = playlistBody.contains("#EXTINF:");
             res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
             res.header("Access-Control-Allow-Origin", "*");
             completeHlsRequest(200);
@@ -3850,6 +3908,18 @@ public class WebApi implements HttpServer.Handler {
         put(out, "lastHlsRequest", lastHlsRequest);
         put(out, "lastHlsResponseStatus", lastHlsResponseStatus);
         put(out, "lastHlsUserAgent", lastHlsUserAgent);
+        put(out, "lastHlsRequestPath", lastHlsRequestPath);
+        put(out, "lastHlsRequestRange", lastHlsRequestRange);
+        put(out, "lastHlsRequestHost", lastHlsRequestHost);
+        put(out, "lastHlsRequestForwardedProto", lastHlsRequestForwardedProto);
+        put(out, "lastHlsRequestRefererPath", lastHlsRequestRefererPath);
+        put(out, "lastHlsPlaylistBytes", lastHlsPlaylistBytes);
+        put(out, "lastHlsPlaylistSegmentCount", lastHlsPlaylistSegmentCount);
+        put(out, "lastHlsPlaylistFirstSegmentUrl", lastHlsPlaylistFirstSegmentUrl);
+        put(out, "lastHlsPlaylistPreview", lastHlsPlaylistPreview);
+        put(out, "lastHlsPlaylistContentType", lastHlsPlaylistContentType);
+        put(out, "lastHlsPlaylistHasHeader", lastHlsPlaylistHasHeader);
+        put(out, "lastHlsPlaylistHasExtInf", lastHlsPlaylistHasExtInf);
         put(out, "lastHash", lastAddonHash);
         put(out, "lastFile", lastAddonFile);
         put(out, "lastStatus", lastAddonStatus);
