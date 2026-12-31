@@ -153,6 +153,11 @@ The FFmpeg HLS target was reduced from 2 seconds to 1 second (still with `split_
 
 The 1.10.64 report showed a single GET to `/api/hls/index.m3u8` with User-Agent `Nuvio/1.0 (webOS)`, followed by zero GStreamer segment requests, even though FFmpeg had produced 74 segments. This is consistent with Nuvio Legacy 2.0.8 validating a redirected URL but retaining the original source URL for the native player.
 
-Nuvio 2.0.8's webOS media-load path distinguishes HLS by the `.m3u8` URL suffix. Its CDN redirect cache intentionally does not store same-host/local redirects, so the NexShare LAN redirect chain cannot be relied upon to replace the original URL before playback. In 1.10.65 the addon manifest now advertises `/play/index.m3u8`; the first redirect retains that suffix as `/stream/index.m3u8`, then reaches the existing `/api/hls/index.m3u8` playlist. Both old extensionless routes remain supported for saved links. The one-use `probe` behavior is preserved.
+Nuvio 2.0.8's webOS media-load path distinguishes HLS by the `.m3u8` URL suffix. Its CDN redirect cache intentionally does not store same-host/local redirects, so the NexShare LAN redirect chain cannot be relied upon to replace the original URL before playback. In 1.10.65 the addon manifest now advertises `/play/index.m3u8`; the original source URL and `/play` route retain that suffix; the intermediate `/stream` probe hop intentionally stays extensionless so Nuvio's validation request consumes only the one-use probe, while the real player request then reaches `/api/hls/index.m3u8`. Both old extensionless routes remain supported for saved links. The one-use `probe` behavior is preserved.
 
 This targets the URL handed to uMS, not just the final HTTP playlist. Validation still requires a physical LG test: the expected next report is a GStreamer request to the playlist followed by one or more `.ts` segment requests and nonzero HLS bytes delivered.
+
+
+### 1.10.65 route detail
+
+The source URL returned in `addonStreams` ends in `/play/index.m3u8`. Nuvio's `video_tocar` therefore sees the HLS suffix on the ORIGINAL URL. `/play/index.m3u8` redirects to the existing extensionless `/stream` route, where the one-use `probe` token still protects Nuvio's source-validation GET. The real playback GET consumes the already-used token, starts the torrent/HLS session and redirects to `/api/hls/index.m3u8`. Keeping only the original URL HLS-shaped avoids having Nuvio's `playlistVazia` validation treat the intermediate probe endpoint as the final playlist.
