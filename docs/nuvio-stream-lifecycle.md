@@ -3,51 +3,59 @@
 ## Confirmed client behavior
 
 In Nuvio Native Legacy 2.0.8 (normal non-Vidaa build), `src/rede.c`
-uses `nv_url_sonda()` to validate a candidate URL with an asynchronous
-`GET` and `Range: bytes=0-63`, with a 64-byte response cap. This is a
-source-resolution probe, not the media player's playback request.
+uses `nv_url_sonda()` to validate a candidate with `GET Range: bytes=0-63`
+and a 64-byte response cap. In `src/streams.c`, an HLS-shaped final URL
+(`.m3u8`) can then receive a separate small playlist check through
+`playlistVazia()`. These resolver requests are not the same as the media
+player's later read.
 
-Before this fix, addon stream links pointed directly to
-`/addon/<key>/stream?h=<infoHash>`. Nuvio's resolver sent its 64-byte probe to
-that same route, which could create a torrent, wait for metadata, select the
-media file and start HLS/FFmpeg before Nuvio had chosen the source.
+## Current v1.10.67 request flow
+
+1. The addon manifest returns the original URL
+   `/addon/<key>/play/index.m3u8?h=<hash>&probe=<one-use-token>`. The path
+   retains the `.m3u8` suffix that webOS uses to select HLS.
+2. Nuvio's first `GET Range: bytes=0-63` consumes the token and receives a
+   small synthetic `206` response. This preflight does not create a torrent,
+   wait for metadata, start FFmpeg or create an HLS session.
+3. A subsequent request to that exact same URL has no usable probe token.
+   It enters the real addon stream path, selects the torrent file, starts or
+   reuses the FFmpeg/HLS session, and waits for the first real segment.
+4. The original `/play/index.m3u8` request receives the actual HLS playlist
+   directly as HTTP 200 with MIME
+   `application/vnd.apple.mpegurl`. There is no 302 handoff to
+   `/api/hls/index.m3u8`, so the native player does not need to follow an
+   addon-to-API redirect.
+5. Segment URIs in that playlist are absolute URLs under
+   `/api/hls/segNNNNNN.ts`. Segment authentication, range handling,
+   per-segment accounting and HLS session checks remain on the existing
+   authenticated HLS handler.
+6. Later Nuvio and GStreamer requests to the original source URL reuse the
+   active HLS process for the same InfoHash + selected file index. The HLS
+   request telemetry records the User-Agent and path of the client that
+   actually received the manifest, rather than relying on a lifetime counter.
+
+The one-use token is deliberately on the original `.m3u8` URL. The previous
+v1.10.65 extensionless `/stream` probe hop and the v1.10.66 302 to
+`/api/hls/index.m3u8` are superseded. Legacy `/play` and `/stream` routes
+remain available for saved links.
 
 ## Changes in this branch
 
-- Addon stream results now point to `/addon/<key>/play`. That route redirects
-  to `/stream` with a random, short-lived, one-use probe token.
-- The Nuvio resolver follows the redirect and issues its `GET Range: bytes=0-63`.
-  The stream route consumes the token and answers this single preflight with a
-  small response, without calling DownloadManager, libtorrent, FFmpeg or HLS.
-- The token is consumed even when the first request is a normal media GET.
-  That means actual player requests later in the same URL — including a real
-  `Range: bytes=0-63` request — are not mistaken for source probes.
-- Direct/legacy stream URLs without a valid one-use token are never given fake
-  media bytes; their Range requests follow the ordinary playback route.
-- New addon-playback torrents are marked metadata-only and ephemeral before
-  libtorrent registers them. Their data is isolated in an app-private,
-  per-session directory, not mixed with persistent user downloads.
-- Actual playback requests refresh a two-minute lease. Expired temporary
-  addon tasks stop dependent HLS sessions first, then release their torrent
-  task and isolated files. Existing user downloads and the persistent
-  `/addon/files` picker flow are excluded.
-- HLS shutdown waits for FFmpeg and its feeder thread before deleting the
-  session directory. If the process does not exit, its files are preserved
-  rather than racing a deletion.
+- New addon-playback torrents remain metadata-only and ephemeral before
+  libtorrent registers them. Payload is isolated in an app-private,
+  per-session directory rather than mixed with persistent downloads.
 - The addon torrent's selected video is isolated to a 64 MiB piece-priority
-  window ahead of the contiguous frontier. Pieces outside that window are
-  ignored until playback advances; this rule applies only to temporary addon
-  playback, not ordinary Download Station torrents.
-- FFmpeg has a second 64 MiB output-ahead limit measured as completed/in-flight
-  HLS segment bytes generated minus HLS media bytes delivered to the TV. When
-  the TV falls behind, FFmpeg pauses its input feeder until segments are consumed.
-- The first HLS playlist request waits up to 15 seconds for a real segment. If
-  FFmpeg remains active but has not published a segment, the server returns
-  HTTP 503 with Retry-After instead of a zero-segment EVENT playlist. The
-  metadata wait in the addon route remains capped at 7 seconds, leaving a small
-  margin under Nuvio Legacy 2.0.8's 25-second first-frame watchdog.
-- The previous `EXT-X-ALLOW-CACHE` output tag was removed because LG documents
-  it as unsupported by the webOS native player:
+  window ahead of the contiguous frontier. This applies only to temporary
+  addon playback, not ordinary Download Station torrents.
+- FFmpeg has a configurable output-ahead limit measured as generated HLS
+  segment bytes minus media bytes delivered to the TV. When the TV falls
+  behind, the FFmpeg feeder pauses until segments are consumed.
+- HLS startup waits for a real segment before sending the playlist. The
+  original player-facing route uses a 13.5-second upper bound, below the
+  approximately 15-second startup timeout observed on the LG player.
+- HLS segment URLs remain absolute and authenticated. The previous
+  `EXT-X-ALLOW-CACHE` output tag remains omitted because LG documents it as
+  unsupported by the webOS native player:
   https://webostv.developer.lge.com/develop/specifications/streaming-protocol-drm
 
 ## Diagnostic interpretation
@@ -147,3 +155,21 @@ that its native player decodes and renders the first frame.
 - Diagnostic classification uses that evidence to distinguish: not in download queue; requests pending without finished/writing blocks; blocks progressing but piece not yet complete; and hash verification failures.
 - No timeout or native deadline policy is changed by this diagnostic release.
 - The mobile monitor now has a fixed viewport height, a single inner scrollable drawer body with `min-height:0`, a non-scrolling header and no nested scroll box for raw JSON. This prevents the parent catalogue/window from consuming vertical swipes intended for technical details.
+
+
+## v1.10.67 — Keep validation separate and serve the manifest in place
+
+- Restored a one-use preflight token as a query parameter on the original
+  `/play/index.m3u8` URL. This matches Nuvio 2.0.8's `Range: bytes=0-63`
+  validation behavior without redirecting to an extensionless URL.
+- The synthetic probe is consumed before any torrent/FFmpeg work. Nuvio's
+  subsequent `.m3u8` playlist check, and later the native player request,
+  enter the real streaming path.
+- Replaced the remaining HTTP 302 handoff with a direct HTTP 200 playlist
+  response from `/play/index.m3u8`. Absolute segment URLs still use the
+  authenticated `/api/hls/segNNNNNN.ts` handler.
+- Playlist telemetry now records the actual User-Agent and request path for
+  the direct manifest response. This is stronger evidence than the
+  cumulative `addonPlayGstreamerRequests` counter.
+- CI validation covers compilation/package/signature only. Actual HLS segment
+  requests and first-frame playback on the physical LG remain required.
