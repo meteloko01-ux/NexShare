@@ -106,3 +106,10 @@ Interpretation:
 The addon maintenance loop previously used the selected file's last torrent piece as a sentinel for a late native piece-priority reset. The last piece can overlap the next file in a multi-file torrent, so its effective priority is not a safe signal that the selected file's isolation was reset. A false positive could reapply IGNORE across the entire selected file and rebuild the 64 MiB window repeatedly while a piece was in flight.
 
 The sentinel now uses the first piece just beyond the active window, but only when that piece is strictly inside the selected file (before its final piece). The diagnostic report exposes `pieceIsolationResetCount`, `pieceIsolationSentinelPiece`, `pieceIsolationSentinelPriority` and `pieceIsolationLastResetAt`. A repeated-reset count means the native priorities changed unexpectedly after setup; zero means this reset loop was not observed during the capture.
+
+
+## v1.10.60: HLS playlist URI compatibility
+
+When FFmpeg has generated segments and the playlist endpoint returns HTTP 200, but the TV has not requested any segment, the failure is after playlist delivery and before segment delivery. The server now rewrites each segment URI to an absolute URL using the incoming Host and the forwarded protocol (falling back to the direct HTTP/HTTPS connection scheme). This avoids requiring an embedded client to resolve a root-relative URI.
+
+The monitor now includes the sanitized served playlist preview (the `token` value is redacted), playlist byte length, segment URI count, first segment URL, and client request path/Host/protocol/Range. If `hlsPlaylistSegmentCount` is positive while `hlsSegmentRequests` remains zero, compare the first absolute URL and preview with the TV request host. If segment requests appear but return 401/400/404/410/503, follow the server response path instead.
