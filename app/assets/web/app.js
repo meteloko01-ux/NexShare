@@ -4761,7 +4761,7 @@ function DebridHub(body, win) {
     const diagnosis = diagnoseAddonActivity(r, task);
     return {
       application: 'NexShare',
-      version: '1.10.56',
+      version: String(r.version || 'desconhecida'),
       reportGeneratedAt: new Date().toISOString(),
       diagnosis: diagnosis,
       recentEvents: addonMonitorEvents.slice(-100),
