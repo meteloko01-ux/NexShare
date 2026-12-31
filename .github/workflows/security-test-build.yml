@@ -130,7 +130,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NexShare-v1.10.70-security-test
-          path: dist/NexShare-v1.10.69.apk
+          path: dist/NexShare-v1.10.70.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -138,6 +138,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NexShare-Root-v1.10.70
-          path: dist/NexShare-Root-v1.10.69.apk
+          path: dist/NexShare-Root-v1.10.70.apk
           if-no-files-found: error
           retention-days: 7
