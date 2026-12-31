@@ -3828,6 +3828,11 @@ public class WebApi implements HttpServer.Handler {
             lastAddonTaskStatus = activeTask.status == null ? "" : activeTask.status;
         }
         JSONObject out = new JSONObject();
+        try {
+            android.content.pm.PackageInfo packageInfo = ctx.getPackageManager()
+                .getPackageInfo(ctx.getPackageName(), 0);
+            put(out, "version", packageInfo.versionName == null ? "" : packageInfo.versionName);
+        } catch (Throwable ignored) { }
         put(out, "activeStreams", activeAddonStreams.get() + LiveHls.activeSessions());
         put(out, "probeRequests", addonProbeRequests.get());
         put(out, "lastProbeAt", lastAddonProbeAt);
