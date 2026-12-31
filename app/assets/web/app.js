@@ -5533,7 +5533,8 @@ function PlaybackCenter(body, win) {
     const hlsAt = Number(r.lastHlsRequestAt || 0);
     const hlsIdle = hlsAt ? Date.now() - hlsAt : -1;
     const sent = Number(r.hlsHttpBytesSent || r.bytesSentTotal || 0);
-    const status = Number(r.lastHlsResponseStatus || 0);
+    const latestPlaybackAt = Number(r.lastRequestAt || 0);
+    const status = hlsAt >= latestPlaybackAt ? Number(r.lastHlsResponseStatus || 0) : 0;
     const sessionPlaylistAt = Number(r.hlsSessionLastPlaylistAt || 0);
     const sessionPlaylistIdle = sessionPlaylistAt ? Date.now() - sessionPlaylistAt : -1;
     const sessionSegmentAt = Number(r.hlsSessionLastSegmentAt || 0);
@@ -5754,7 +5755,7 @@ function PlaybackCenter(body, win) {
         metric('Saída FFmpeg', fmtSize(r.ffmpegOutputBytes || 0), Number(r.hlsSegments || 0) + ' segmentos gerados'),
         metric('Buffer à frente', fmtSize(r.ffmpegAheadBytes || 0), 'Limite ' + fmtSize(r.ffmpegAheadLimitBytes || 0)),
         metric('Entregue por HLS', fmtSize(r.hlsHttpBytesSent || r.bytesSentTotal || 0), 'Tráfego HTTP acumulado'),
-        metric('Pedidos de segmentos', r.hlsSegmentRequests || 0, 'Contador da sessão atual'),
+        metric('Pedidos de segmentos', r.hlsSessionSegmentRequests || 0, 'Contador da sessão HLS atual'),
         metric('Última resposta HTTP', r.lastHlsResponseStatus || '—', r.lastHlsRequest || 'Sem recurso registrado')
       ),
       panel('Diagnóstico do FFmpeg', [

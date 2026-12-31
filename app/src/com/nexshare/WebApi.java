@@ -4522,20 +4522,8 @@ public class WebApi implements HttpServer.Handler {
     }
 
     private void addonPlay(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
-        String ua = req.header("user-agent");
-        if (ua == null) ua = "";
-        String lowerUa = ua.toLowerCase(Locale.ROOT);
-        addonPlayRequests.incrementAndGet();
-        lastAddonPlayRequestAt = System.currentTimeMillis();
-        lastAddonPlayMethod = req.method == null ? "" : req.method;
-        lastAddonPlayUserAgent = ua.length() > 256 ? ua.substring(0, 256) : ua;
-        String range = req.header("range");
-        lastAddonPlayRange = range == null ? "" : range;
-        if (lowerUa.contains("nuvio/")) addonPlayNuvioRequests.incrementAndGet();
-        if (lowerUa.contains("gstreamer")) addonPlayGstreamerRequests.incrementAndGet();
-
-        // The first and only redirect is now /play/index.m3u8 -> /api/hls/index.m3u8.
-        // /stream remains available for old saved links.
+        // Request counters and User-Agent capture are centralized in addonStreamFile().
+        // The preflight probe is excluded there, so a real playback request is counted once.
         addonStreamFile(req, res, key);
     }
 
@@ -4688,8 +4676,8 @@ public class WebApi implements HttpServer.Handler {
             activeAddonStreams.decrementAndGet();
             if (requestId == lastAddonRequestId) {
                 lastAddonRequestEndedAt = System.currentTimeMillis();
-                lastAddonRequestInFlight = activeAddonStreams.get() > 0;
-                if (!lastAddonRequestInFlight) setAddonRequestStage("Resposta da requisição concluída");
+                lastAddonRequestInFlight = false;
+                setAddonRequestStage("Resposta da requisição concluída");
             }
             addonRequestContext.remove();
             addonRequestBytes.remove();
@@ -4935,10 +4923,17 @@ public class WebApi implements HttpServer.Handler {
         if (playlist == null) {
             if (!session.processAlive()) {
                 String detail = session.errorTail();
+                lastAddonStatus = "FFmpeg encerrou antes do primeiro segmento HLS";
+                lastAddonError = detail.isEmpty() ? "FFmpeg encerrou antes do primeiro segmento" : detail;
+                setAddonRequestStage("Falha: FFmpeg encerrou antes do primeiro segmento");
                 completeHlsRequest(502, "ffmpeg_exited_before_first_segment");
                 res.error(502, "FFmpeg encerrou antes do primeiro segmento"
                     + (detail.isEmpty() ? "" : ": " + detail));
             } else {
+                lastAddonStatus = "Primeiro segmento HLS não ficou pronto no prazo";
+                lastAddonError = "timeout aguardando primeiro segmento HLS após "
+                    + lastHlsStartupWaitMs + " ms";
+                setAddonRequestStage("Falha: primeiro segmento HLS não ficou pronto no prazo");
                 res.header("Retry-After", "1");
                 res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
                 completeHlsRequest(503, "playlist_first_segment_timeout");
