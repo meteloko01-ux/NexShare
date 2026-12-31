@@ -119,6 +119,7 @@ public class WebApi implements HttpServer.Handler {
     private final AtomicInteger hlsSegmentRequests = new AtomicInteger();
     private final AtomicInteger hls503PlaylistResponses = new AtomicInteger();
     private final AtomicInteger hls503SegmentResponses = new AtomicInteger();
+    private final AtomicInteger hlsStartupWaitingPlaylistResponses = new AtomicInteger();
     private volatile String lastHlsResponseReason = "";
     private volatile long lastHlsRequestAt;
     private volatile int lastHlsResponseStatus;
@@ -894,14 +895,16 @@ public class WebApi implements HttpServer.Handler {
         if (status == 503) {
             if (lastHlsRequest.contains("playlist")) hls503PlaylistResponses.incrementAndGet();
             else if (lastHlsRequest.contains("segment")) hls503SegmentResponses.incrementAndGet();
+        } else if (status == 200 && "startup_waiting_playlist".equals(lastHlsResponseReason)) {
+            hlsStartupWaitingPlaylistResponses.incrementAndGet();
         }
     }
 
     /**
      * Serves the HLS playlist and completed MPEG-TS segments.
      *
-     * Do not return a zero-segment EVENT playlist: some embedded TV players
-     * treat it as a terminal source and do not retry after the first load.
+     * A zero-segment EVENT playlist is used only as a temporary startup response.
+     * Live HLS clients reload it until FFmpeg appends the first completed segment.
      */
     /** Returns an absolute origin URL so embedded HLS clients need not resolve root-relative URIs. */
     private String hlsAbsoluteOrigin(HttpServer.Request req) {
@@ -940,7 +943,7 @@ public class WebApi implements HttpServer.Handler {
             // Nuvio Legacy 2.0.8 has a 25 s first-frame watchdog. Torrent metadata
             // discovery is capped at 7 s before this request, so keep the first
             // playlist wait below that overall deadline.
-            long startupDeadline = System.currentTimeMillis() + 15_000L;
+            long startupDeadline = System.currentTimeMillis() + 2_500L;
             while (playlist == null && session.processAlive()
                     && System.currentTimeMillis() < startupDeadline) {
                 try { Thread.sleep(150L); }
@@ -958,12 +961,25 @@ public class WebApi implements HttpServer.Handler {
                         + (detail.isEmpty() ? "" : ": " + detail));
                     return;
                 }
-                // A temporary HTTP error is retryable. A zero-segment playlist is
-                // not a safe substitute because embedded players may stop polling it.
-                res.header("Retry-After", "1");
+                // Do not turn normal torrent startup latency into an HTTP 503. Nuvio/LG
+                // treats that response as a fatal network error. An EVENT playlist without
+                // ENDLIST is reloadable; the player will fetch it again until the first
+                // verified contiguous bytes let FFmpeg append real segments.
+                String waiting = LiveHls.waitingPlaylist();
+                lastHlsPlaylistBytes = waiting.getBytes(StandardCharsets.UTF_8).length;
+                lastHlsPlaylistSegmentCount = 0;
+                lastHlsPlaylistFirstSegmentUrl = "";
+                lastHlsPlaylistPreview = sanitizeHlsPlaylist(waiting);
+                lastHlsPlaylistHasHeader = waiting.startsWith("#EXTM3U");
+                lastHlsPlaylistHasExtInf = false;
                 res.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
-                completeHlsRequest(503, "playlist_first_segment_timeout");
-                res.error(503, "primeiro segmento HLS ainda não está pronto");
+                res.header("Access-Control-Allow-Origin", "*");
+                completeHlsRequest(200, "startup_waiting_playlist");
+                if ("HEAD".equalsIgnoreCase(req.method)) {
+                    res.begin(200, "application/vnd.apple.mpegurl", lastHlsPlaylistBytes);
+                } else {
+                    res.text(200, "application/vnd.apple.mpegurl", waiting);
+                }
                 return;
             }
 
@@ -3933,6 +3949,7 @@ public class WebApi implements HttpServer.Handler {
         put(out, "lastHlsResponseStatus", lastHlsResponseStatus);
         put(out, "hls503PlaylistResponses", hls503PlaylistResponses.get());
         put(out, "hls503SegmentResponses", hls503SegmentResponses.get());
+        put(out, "hlsStartupWaitingPlaylistResponses", hlsStartupWaitingPlaylistResponses.get());
         put(out, "lastHlsResponseReason", lastHlsResponseReason);
         put(out, "lastHlsUserAgent", lastHlsUserAgent);
         put(out, "lastHlsRequestPath", lastHlsRequestPath);
@@ -4207,6 +4224,7 @@ public class WebApi implements HttpServer.Handler {
         hlsSegmentRequests.set(0);
         hls503PlaylistResponses.set(0);
         hls503SegmentResponses.set(0);
+        hlsStartupWaitingPlaylistResponses.set(0);
         lastHlsRequestAt = 0L;
         lastHlsResponseStatus = 0;
         lastHlsResponseReason = "";
