@@ -449,7 +449,7 @@ libs/                        libtorrent4j jars + cloudflared + busybox (fetched 
 
 ## Fork maintenance notes
 
-This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.59** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
+This fork carries additional maintenance for Nuvio/Stremio addon playback and the phone-side HLS pipeline. The maintained test line is currently **1.10.60** on `security/nexshare-1.10.32`; the GitHub Actions build uses the isolated package `com.nexshare.securitytest` so it does not replace the normal `com.nexshare` installation.
 
 The Nuvio path includes a one-use source-probe token, metadata-only torrent creation, a 64 MiB torrent piece-priority window, configurable HLS output-ahead buffering, and automatic/manual cleanup restricted to addon-owned temporary torrents. These controls do not apply to ordinary Download Station downloads.
 
@@ -498,3 +498,10 @@ The upstream repository and this fork currently have no root-level `LICENSE` fil
 - Use an interior piece immediately after the active window as the sentinel, and only when it is strictly before the selected file's final boundary piece.
 - Record unexpected reset counts, sentinel piece/priority and last reset time in the native diagnostic report.
 - Keep the bounded 64 MiB window and normal-download priorities unchanged. This fixes a scheduler-maintenance flaw; successful playback still needs validation against a live swarm and the LG TV.
+
+
+### v1.10.60 — Absolute HLS segment URLs and playlist diagnostics
+- Serve each MPEG-TS segment using an absolute URL built from the incoming Host and forwarded protocol, so embedded players do not need to resolve root-relative media URIs.
+- Record the exact served playlist preview with auth tokens redacted, byte length, URI count, first segment URL, and HLS request host/path/range metadata.
+- Distinguish the case where a TV successfully fetches a playlist but never requests a segment from cases where HLS segment delivery actually fails.
+- These changes target playlist URI resolution/inspection; LG webOS playback still requires on-device verification.
