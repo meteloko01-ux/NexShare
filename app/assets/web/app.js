@@ -5502,8 +5502,8 @@ function PlaybackCenter(body, win) {
         const resource = String(r.lastHlsRequestPath || r.lastHlsRequest || '');
         const label = String(r.lastHlsRequest || 'Recurso HLS');
         const code = Number(r.lastHlsResponseStatus || 0);
-        const isSegmentRequest = /seg\\d+\\.ts/i.test(resource + ' ' + label);
-        const isPlaylistRequest = /playlist|index\\.m3u8/i.test(resource + ' ' + label);
+        const isSegmentRequest = /seg\d+\.ts/i.test(resource + ' ' + label);
+        const isPlaylistRequest = /playlist|index\.m3u8/i.test(resource + ' ' + label);
         const eventTitle = isSegmentRequest ? 'A TV pediu um segmento HLS'
           : isPlaylistRequest ? 'A TV atualizou a playlist HLS' : 'Novo pedido HLS';
         const eventLevel = code >= 400 ? 'warning' : isSegmentRequest ? 'success' : 'info';
