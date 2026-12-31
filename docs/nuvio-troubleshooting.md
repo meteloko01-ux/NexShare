@@ -138,3 +138,12 @@ The 1.10.62 report showed a valid active partial-piece transfer (100 blocks comp
 The HLS handler now waits only 2.5 seconds for a real first segment. If it is still unavailable but FFmpeg remains alive, NexShare replies HTTP 200 with a temporary `EVENT` Media Playlist (no `ENDLIST`) instead of 503. The LG/GStreamer client can reload the same playlist until FFmpeg appends actual completed segments. Once the first segment is present, the normal playlist body is served unchanged. HTTP 502 remains reserved for an FFmpeg process that has actually exited.
 
 The monitor separately counts temporary waiting playlists and 503 responses for playlist/segment requests. This change does not bypass torrent piece verification or feed incomplete bytes to FFmpeg.
+
+
+## v1.10.64: wait for a real first segment before replying to LG
+
+The 1.10.63 capture showed that LG/GStreamer fetched two temporary EVENT playlists with zero segments, then did not request the playlist again after FFmpeg had generated 25 real segments. It therefore never learned the segment URLs, and `hlsSegmentRequests` remained zero even though the torrent's first piece was verified and FFmpeg had produced output.
+
+The server no longer returns an empty startup playlist. It keeps the initial playlist request open for up to 13.5 seconds and responds only after FFmpeg has atomically published a real first segment. This stays below the approximately 15-second player network timeout observed in the capture. If no segment exists by then, a specific 503 is returned with the measured startup wait; the monitor exposes `lastHlsStartupWaitMs` and counts playlist/segment 503s separately.
+
+The FFmpeg HLS target was reduced from 2 seconds to 1 second (still with `split_by_time` and video stream-copy) to make the first complete segment available sooner. No unverified torrent blocks are passed to FFmpeg.
