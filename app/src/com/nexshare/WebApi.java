@@ -362,6 +362,8 @@ public class WebApi implements HttpServer.Handler {
             case "/api/addon/settings": addonSettings(req, res); break;
             case "/api/addon/clear-cache": addonClearCache(req, res); break;
             case "/api/addon/cleanup": addonCleanup(req, res); break;
+            case "/api/storage/temp/list": storageTempList(res); break;
+            case "/api/storage/temp/delete": storageTempDelete(req, res); break;
             case "/api/webdav/health": webdavHealth(res); break;
             case "/api/tunnel/test-token": tunnelTestToken(req, res); break;
             case "/api/debrid/rotatekey": debridRotateKey(res); break;
@@ -4114,6 +4116,259 @@ public class WebApi implements HttpServer.Handler {
         JSONObject out = new JSONObject();
         put(out, "ok", true);
         put(out, "removed", removed);
+        res.json(200, out.toString());
+    }
+
+
+    /** A file in NexShare-owned temporary playback storage; arbitrary user paths are never accepted. */
+    private static final class TemporaryFileCandidate {
+        String id, category, name, location, taskId, blockedReason;
+        File file, root;
+        long size, modifiedAt;
+        boolean deletable;
+    }
+
+    private List<TemporaryFileCandidate> collectTemporaryStorageCandidates() {
+        List<TemporaryFileCandidate> out = new ArrayList<>();
+        DownloadManager dm = DownloadManager.get(ctx);
+        Map<String, DownloadManager.Task> ephemeralTasks = new HashMap<>();
+        Set<String> referencedHashes = new HashSet<>();
+        try {
+            for (DownloadManager.Task task : dm.getTorrentTasks()) {
+                if (task == null) continue;
+                if (task.hash != null) referencedHashes.add(task.hash.toLowerCase(Locale.ROOT));
+                if (task.ephemeral) ephemeralTasks.put(task.id, task);
+            }
+        } catch (Throwable ignored) { }
+
+        long now = System.currentTimeMillis();
+        long idleMs = Math.max(10, Settings.addonCleanupIdleSeconds(ctx)) * 1000L;
+        File torrentRoot = new File(ctx.getFilesDir(), "torrentplayer");
+        File[] torrentDirs = torrentRoot.listFiles();
+        if (torrentDirs != null) {
+            for (File dir : torrentDirs) {
+                if (!dir.isDirectory()) continue;
+                DownloadManager.Task task = ephemeralTasks.get(dir.getName());
+                if (task == null) {
+                    // Only orphaned app-private player folders are listed. Persistent downloads
+                    // live outside this directory and are never candidates.
+                    collectTemporaryTree(dir, dir, "orphan-torrent:" + dir.getName() + ":",
+                        "Sessão temporária órfã", "/torrentplayer/" + dir.getName() + "/",
+                        null, false, "", out, 0);
+                    continue;
+                }
+                boolean recentAddonLease = task.fromAddon && task.addonLastAccess > 0
+                    && now - task.addonLastAccess < idleMs;
+                boolean activeTask = "downloading".equals(task.status) || "metadata".equals(task.status)
+                    || "queued".equals(task.status) || task.awaitingSelection;
+                boolean inUse = LiveHls.hasActiveSessionForTask(task.id) || recentAddonLease
+                    || (!task.fromAddon && activeTask);
+                String category = task.fromAddon ? "Torrent temporário do addon"
+                    : "Sessão temporária do Torrent Player";
+                String why = inUse
+                    ? (LiveHls.hasActiveSessionForTask(task.id)
+                        ? "Em uso pelo FFmpeg/HLS; saia da reprodução antes de excluir."
+                        : (recentAddonLease
+                            ? "A sessão do addon ainda está dentro do prazo de atividade."
+                            : "O torrent ainda está ativo. Pause ou encerre a sessão antes de excluir."))
+                    : "Sessão parada; este arquivo pode ser excluído individualmente.";
+                collectTemporaryTree(dir, dir, "torrent:" + task.id + ":",
+                    category, "/torrentplayer/" + task.id + "/",
+                    task.id, inUse, why, out, 0);
+            }
+        }
+
+        // HLS cache is app-private and isolated by session ID. Active FFmpeg/player sessions
+        // are visible but protected; old session directories can be cleaned file by file.
+        File hlsRoot = new File(ctx.getCacheDir(), "hls");
+        File[] hlsDirs = hlsRoot.listFiles();
+        if (hlsDirs != null) {
+            for (File dir : hlsDirs) {
+                if (!dir.isDirectory()) continue;
+                boolean inUse = LiveHls.isSessionDirectoryActive(dir);
+                collectTemporaryTree(dir, dir, "hls:" + dir.getName() + ":",
+                    inUse ? "Cache HLS em uso" : "Cache HLS antigo",
+                    "/cache/hls/" + dir.getName() + "/",
+                    null, inUse,
+                    inUse ? "FFmpeg/player ainda está usando esta sessão HLS."
+                        : "Sessão HLS sem processo ativo; arquivos podem ser excluídos.",
+                    out, 0);
+            }
+        }
+
+        // Internal .torrent metadata with no surviving task reference is disposable.
+        // Shared metadata used by normal Download Station tasks is deliberately excluded.
+        File metadataRoot = new File(ctx.getFilesDir(), "torrents");
+        File[] metadataFiles = metadataRoot.listFiles();
+        if (metadataFiles != null) {
+            for (File file : metadataFiles) {
+                if (!file.isFile() || !file.getName().endsWith(".torrent")) continue;
+                String hash = file.getName().substring(0, file.getName().length() - 8)
+                    .toLowerCase(Locale.ROOT);
+                if (referencedHashes.contains(hash)) continue;
+                TemporaryFileCandidate item = new TemporaryFileCandidate();
+                item.id = "metadata:" + file.getName();
+                item.category = "Metadado órfão de torrent";
+                item.name = file.getName();
+                item.location = "/files/torrents/" + file.getName();
+                item.file = file;
+                item.root = metadataRoot;
+                item.size = file.length();
+                item.modifiedAt = file.lastModified();
+                item.deletable = true;
+                item.blockedReason = "Nenhuma tarefa ativa referencia este metadado.";
+                out.add(item);
+            }
+        }
+
+        Collections.sort(out, new Comparator<TemporaryFileCandidate>() {
+            @Override public int compare(TemporaryFileCandidate a, TemporaryFileCandidate b) {
+                int c = a.category.compareToIgnoreCase(b.category);
+                if (c != 0) return c;
+                return a.location.compareToIgnoreCase(b.location);
+            }
+        });
+        return out;
+    }
+
+    private void collectTemporaryTree(File root, File current, String idPrefix,
+            String category, String locationPrefix, String taskId,
+            boolean inUse, String reason, List<TemporaryFileCandidate> out, int depth) {
+        if (out.size() >= 10000 || depth > 24) return;
+        File[] children = current.listFiles();
+        if (children == null) return;
+        String rootPath;
+        try { rootPath = root.getCanonicalPath(); }
+        catch (IOException e) { return; }
+        for (File child : children) {
+            if (out.size() >= 10000) return;
+            try {
+                String childPath = child.getCanonicalPath();
+                if (!childPath.startsWith(rootPath + File.separator)) continue;
+                if (child.isDirectory()) {
+                    collectTemporaryTree(root, child, idPrefix, category, locationPrefix,
+                        taskId, inUse, reason, out, depth + 1);
+                } else if (child.isFile()) {
+                    String relative = childPath.substring(rootPath.length() + 1);
+                    TemporaryFileCandidate item = new TemporaryFileCandidate();
+                    item.id = idPrefix + relative;
+                    item.category = category;
+                    item.name = child.getName();
+                    item.location = locationPrefix + relative;
+                    item.taskId = taskId;
+                    item.file = child;
+                    item.root = root;
+                    item.size = child.length();
+                    item.modifiedAt = child.lastModified();
+                    item.deletable = !inUse;
+                    item.blockedReason = reason;
+                    out.add(item);
+                }
+            } catch (IOException ignored) { }
+        }
+    }
+
+    private void storageTempList(HttpServer.Response res) throws IOException {
+        List<TemporaryFileCandidate> files = collectTemporaryStorageCandidates();
+        JSONArray items = new JSONArray();
+        long totalBytes = 0, deletableBytes = 0;
+        int deletable = 0, protectedCount = 0;
+        for (TemporaryFileCandidate item : files) {
+            JSONObject row = new JSONObject();
+            put(row, "id", item.id);
+            put(row, "category", item.category);
+            put(row, "name", item.name);
+            put(row, "location", item.location);
+            put(row, "size", item.size);
+            put(row, "modifiedAt", item.modifiedAt);
+            put(row, "deletable", item.deletable);
+            put(row, "reason", item.blockedReason);
+            items.put(row);
+            totalBytes += item.size;
+            if (item.deletable) { deletable++; deletableBytes += item.size; }
+            else protectedCount++;
+        }
+        JSONObject out = new JSONObject();
+        put(out, "items", items);
+        put(out, "count", files.size());
+        put(out, "deletableCount", deletable);
+        put(out, "protectedCount", protectedCount);
+        put(out, "totalBytes", totalBytes);
+        put(out, "deletableBytes", deletableBytes);
+        put(out, "truncated", files.size() >= 10000);
+        res.header("Cache-Control", "no-store");
+        res.json(200, out.toString());
+    }
+
+    private void storageTempDelete(HttpServer.Request req, HttpServer.Response res) throws IOException {
+        if (!"POST".equals(req.method)) {
+            res.error(405, "method not allowed");
+            return;
+        }
+        JSONObject body;
+        try { body = new JSONObject(req.bodyString(262144)); }
+        catch (Exception e) { res.error(400, "bad request"); return; }
+        JSONArray requested = body.optJSONArray("ids");
+        if (requested == null || requested.length() == 0 || requested.length() > 5000) {
+            res.error(400, "select at least one file (maximum 5000)");
+            return;
+        }
+
+        List<TemporaryFileCandidate> current = collectTemporaryStorageCandidates();
+        Map<String, TemporaryFileCandidate> byId = new HashMap<>();
+        for (TemporaryFileCandidate item : current) byId.put(item.id, item);
+        Set<String> selected = new HashSet<>();
+        Set<String> taskIds = new HashSet<>();
+        int blocked = 0;
+        for (int i = 0; i < requested.length(); i++) {
+            String id = requested.optString(i, "");
+            if (id.isEmpty() || !selected.add(id)) continue;
+            TemporaryFileCandidate item = byId.get(id);
+            if (item == null || !item.deletable) { blocked++; continue; }
+            if (item.taskId != null) taskIds.add(item.taskId);
+        }
+
+        DownloadManager dm = DownloadManager.get(ctx);
+        Set<String> stoppedTasks = new HashSet<>();
+        for (String taskId : taskIds) {
+            // Stop HLS without invoking its automatic whole-folder deletion. This lets the user
+            // remove just the selected torrent payload files and keep other files for review.
+            LiveHls.stopForTaskPreserveTorrent(taskId);
+            if (LiveHls.hasActiveSessionForTask(taskId)) { blocked++; continue; }
+            DownloadManager.Task task = dm.getTask(taskId);
+            if (task != null && task.ephemeral) dm.remove(taskId, false);
+            stoppedTasks.add(taskId);
+        }
+
+        int deleted = 0;
+        long freedBytes = 0;
+        for (String id : selected) {
+            TemporaryFileCandidate item = byId.get(id);
+            if (item == null || !item.deletable) continue;
+            if (item.taskId != null && !stoppedTasks.contains(item.taskId)) continue;
+            try {
+                String rootPath = item.root.getCanonicalPath();
+                String filePath = item.file.getCanonicalPath();
+                if (!filePath.startsWith(rootPath + File.separator) || !item.file.isFile()) continue;
+                long size = item.file.length();
+                if (item.file.delete()) {
+                    deleted++;
+                    freedBytes += size;
+                    File parent = item.file.getParentFile();
+                    while (parent != null && !parent.getAbsolutePath().equals(item.root.getAbsolutePath())) {
+                        File[] remaining = parent.listFiles();
+                        if (remaining == null || remaining.length != 0 || !parent.delete()) break;
+                        parent = parent.getParentFile();
+                    }
+                }
+            } catch (IOException ignored) { }
+        }
+        JSONObject out = new JSONObject();
+        put(out, "ok", true);
+        put(out, "deleted", deleted);
+        put(out, "blocked", blocked);
+        put(out, "freedBytes", freedBytes);
+        put(out, "stoppedTorrentSessions", stoppedTasks.size());
         res.json(200, out.toString());
     }
 
