@@ -571,6 +571,11 @@ final class BeTorCatalog {
         return title == null ? "" : title;
     }
 
+    private static String firstNonEmpty(String a, String fallback) {
+        if (a != null && !a.trim().isEmpty()) return a.trim();
+        return fallback == null ? "" : fallback;
+    }
+
     private static String firstNonEmpty(String a, String b, String fallback) {
         if (a != null && !a.trim().isEmpty()) return a.trim();
         if (b != null && !b.trim().isEmpty()) return b.trim();
