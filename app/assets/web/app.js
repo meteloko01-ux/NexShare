@@ -4053,7 +4053,19 @@ function DebridHub(body, win) {
         testOut,
         el('p', { class: 'dim', style: { margin: '8px 0 0', fontSize: '12px' }, text: 'Fora de casa, use a URL pública (liga o Acesso Remoto primeiro). Se o celular tiver o app do PC com "Mandar pro PC automaticamente" ligado, os torrents vindos do addon ficam de fora, para o arquivo não sair do celular no meio do filme.' }));
     })(),
-    el('h4', { style: { margin: '16px 0 6px', color: '#1e6fd9' }, text: '4. Windows: unidade de rede (WebDAV)' }),
+    el('h4', { style: { margin: '16px 0 6px', color: '#1e6fd9' }, text: '4. Nuvio: catálogo BeTor (addon separado)' }),
+    (() => {
+      const manifest = lanBase() + '/addon/' + apiKey() + '/betor/manifest.json';
+      const manifestTunnel = State.tunnelUrl ? State.tunnelUrl + '/addon/' + apiKey() + '/betor/manifest.json' : '';
+      return el('div', { style: { fontSize: '13px', lineHeight: 1.7 } },
+        el('p', { style: { margin: '0 0 8px' }, text: 'Instala um segundo addon com as abas BeTor • Filmes e BeTor • Séries. Ele não substitui o NexShare Debrid/Sessão Fechada. O catálogo é consultado pronto; ao abrir um título, o NexShare consulta as fontes indexadas. Se ainda não houver fonte, o Nuvio recebe uma lista vazia em vez de esperar a raspagem ao vivo.' }),
+        code(manifest),
+        manifestTunnel ? el('div', { style: { marginTop: '6px' } }, code(manifestTunnel)) : el('div', null),
+        el('div', { style: { marginTop: '8px', display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+          el('button', { class: 'btn primary', onclick: () => copyText(manifest, 'Link BeTor copiado!') }, 'Copiar link BeTor')),
+        el('p', { class: 'dim', style: { margin: '8px 0 0', fontSize: '12px' }, text: 'No Nuvio: Settings → Content & Discovery → Addons → cole o link → Install Addon. Para usar fora da rede local, ligue o Acesso Remoto e use o link HTTPS.' }));
+    })(),
+    el('h4', { style: { margin: '16px 0 6px', color: '#1e6fd9' }, text: '5. Windows: unidade de rede (WebDAV)' }),
     el('div', { style: { fontSize: '13px', lineHeight: 1.7 } },
       el('p', { style: { margin: '0 0 8px' }, text: 'Os arquivos ficam em Download/NexShare no celular. Habilite o WebDAV no Control Panel e use HTTPS (funciona em redes de instituição, sem ajustar o registro do Windows):' }),
       code(`net use Z: ${(State.tunnelUrl || lanBase())}/dav/ /user:nexshare <SEU_PIN>`))
