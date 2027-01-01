@@ -40,6 +40,7 @@ final class BeTorCatalog {
 
     private static final Map<String, PageEntry> PAGE_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, String> TITLE_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, JSONObject> META_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Long> SEARCH_STARTED = new ConcurrentHashMap<>();
     private static final Set<String> SEARCH_IN_FLIGHT = ConcurrentHashMap.newKeySet();
 
@@ -172,7 +173,7 @@ final class BeTorCatalog {
             int page = Math.max(1, (Math.max(0, skip) / 40) + 1);
             String section = "series".equals(stremioType) ? "series" : "filmes";
             path = page == 1 ? "/catalogo/" + section + "/"
-                             : "/catalogo/" + section + "/" + page + "/";
+                             : "/catalogo/" + section + "/" + page + "/index.html";
         }
         String html = fetchSitePage(path);
         JSONArray metas = new JSONArray();
@@ -185,7 +186,8 @@ final class BeTorCatalog {
             String href = attr(tag, "href");
             String id = imdbFromPath(href);
             if (id.isEmpty() || !seen.add(id)) continue;
-            String title = innerText(block, "title");
+            String title = stripTags(firstMatch(block,
+                "(?is)<div\\b(?=[^>]*\\bclass\\s*=\\s*['\\\"][^'\\\"]*\\btitle\\b[^'\\\"]*['\\\"])[^>]*>(.*?)</div>"));
             String poster = imageFromBlock(block);
             addMeta(metas, stremioType, id, title, poster);
         }
@@ -221,6 +223,7 @@ final class BeTorCatalog {
             meta.put("name", title);
             if (poster != null && !poster.isEmpty()) meta.put("poster", absolutePoster(poster));
             meta.put("posterShape", "poster");
+            META_CACHE.put(id, meta);
             metas.put(meta);
         } catch (Exception ignored) { }
     }
@@ -228,6 +231,15 @@ final class BeTorCatalog {
     static JSONObject meta(String type, String rawId) throws IOException {
         IdParts parts = parseId(rawId);
         if (parts.imdb.isEmpty()) throw new IOException("ID IMDb inválido");
+        JSONObject cached = META_CACHE.get(parts.imdb);
+        if (cached != null) {
+            try {
+                JSONObject copy = new JSONObject(cached.toString());
+                copy.put("id", rawId == null ? parts.imdb : rawId);
+                copy.put("type", "series".equals(type) ? "series" : "movie");
+                return copy;
+            } catch (Exception ignored) { }
+        }
         String path = "/imdb/" + parts.imdb + "/";
         String html = fetchSitePage(path);
         String title = innerText(html, "h1");
@@ -239,7 +251,7 @@ final class BeTorCatalog {
         String poster = imageFromBlock(html);
         String description = firstMatch(html,
             "(?is)<div\\b[^>]*class\\s*=\\s*['\"][^'\"]*\\bcontent\\b[^'\"]*['\"][^>]*>.*?<p\\b[^>]*>(.*?)</p>");
-        description = cleanTitle(stripTags(description));
+        description = stripTags(description);
 
         JSONObject out = new JSONObject();
         try {
@@ -283,16 +295,8 @@ final class BeTorCatalog {
             apiError = e;
         }
 
-        if (found.isEmpty()) {
-            try {
-                String detailPath = "/imdb/" + parts.imdb + (season > 0 ? "/season/" + season : "") + "/";
-                String html = fetchSitePage(detailPath);
-                found.addAll(torrentsFromHtml(html, season, episode));
-            } catch (IOException htmlError) {
-                if (apiError != null) throw new IOException("BeTor indisponível: " + apiError.getMessage(), apiError);
-            }
-        }
-
+        // Never wait for a second page scrape in Nuvio's stream request.
+        // Empty indexed results trigger the live search asynchronously below.
         Collections.sort(found, new Comparator<Torrent>() {
             @Override public int compare(Torrent a, Torrent b) {
                 int seedCompare = Long.compare(b.seeds, a.seeds);

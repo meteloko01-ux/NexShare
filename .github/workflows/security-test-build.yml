@@ -42,7 +42,7 @@ jobs:
           $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'app/AndroidManifest.xml'
           $manifest = [System.IO.File]::ReadAllText($manifestPath)
           $oldPackage = 'package="com.nexshare"'
-          $newPackage = 'package="com.nexshare.securitytest.sessionfix"'
+          $newPackage = 'package="com.nexshare.securitytest.betor"'
           $oldLabel = 'android:label="NexShare"'
           $newLabel = 'android:label="NexShare BeTor Test"'
           if (-not $manifest.Contains($oldPackage)) {
@@ -55,7 +55,7 @@ jobs:
           $manifest = $manifest.Replace($oldLabel, $newLabel)
           [System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
 
-          Write-Host 'Isolated package ID: com.nexshare.securitytest.sessionfix'
+          Write-Host 'Isolated package ID: com.nexshare.securitytest.betor'
           Write-Host 'The original installed package com.nexshare will not be replaced.'
 
       - name: Install build toolchain and dependencies
@@ -96,7 +96,7 @@ jobs:
           $apksigner = Join-Path $env:GITHUB_WORKSPACE '.tools/sdk/build-tools/36.0.0/apksigner.bat'
 
           $normalApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-v1.10.77.apk'
-          $rootApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-Root-v1.10.76.apk'
+          $rootApk = Join-Path $env:GITHUB_WORKSPACE 'dist/NexShare-Root-v1.10.77.apk'
           foreach ($apk in @($normalApk, $rootApk)) {
             if (-not (Test-Path $apk)) { throw "Expected APK not found: $apk" }
           }
@@ -104,10 +104,10 @@ jobs:
           $normalInfo = @(& $aapt dump badging $normalApk)
           if ($LASTEXITCODE -ne 0) { throw 'aapt inspection failed for standard-test APK.' }
           $normalInfo | Select-String "package: name=|application-label:"
-          if (-not (@($normalInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest.sessionfix'") }).Count)) {
+          if (-not (@($normalInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest.betor'") }).Count)) {
             throw 'Standard-test APK package ID is not isolated.'
           }
-          if (-not (@($normalInfo | Where-Object { $_.StartsWith("application-label:'NexShare Session Fix Test'") }).Count)) {
+          if (-not (@($normalInfo | Where-Object { $_.StartsWith("application-label:'NexShare BeTor Test'") }).Count)) {
             throw 'Standard-test APK label is incorrect.'
           }
 
@@ -129,15 +129,15 @@ jobs:
       - name: Upload standard-test APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-v1.10.76-session-fix-test
-          path: dist/NexShare-v1.10.76.apk
+          name: NexShare-v1.10.77-betor-test
+          path: dist/NexShare-v1.10.77.apk
           if-no-files-found: error
           retention-days: 7
 
       - name: Upload separate Root APK
         uses: actions/upload-artifact@v4
         with:
-          name: NexShare-Root-Session-Fix-v1.10.76
-          path: dist/NexShare-Root-v1.10.76.apk
+          name: NexShare-Root-BeTor-v1.10.77
+          path: dist/NexShare-Root-v1.10.77.apk
           if-no-files-found: error
           retention-days: 7

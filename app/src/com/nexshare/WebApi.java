@@ -3544,6 +3544,18 @@ public class WebApi implements HttpServer.Handler {
     }
 
 
+    private static String addonFormatBytes(long value) {
+        if (value < 1024L) return value + " B";
+        double amount = value;
+        String[] units = new String[] {"KB", "MB", "GB", "TB"};
+        int unit = -1;
+        do {
+            amount /= 1024.0;
+            unit++;
+        } while (amount >= 1024.0 && unit < units.length - 1);
+        return String.format(Locale.ROOT, "%.1f %s", amount, units[unit]);
+    }
+
     /** Separate Stremio manifest so BeTor never changes the existing CineBiel addon. */
     private void addonBetorManifest(HttpServer.Response res) throws IOException {
         JSONObject m = new JSONObject();
@@ -3577,22 +3589,31 @@ public class WebApi implements HttpServer.Handler {
         put(movies, "type", "movie");
         put(movies, "id", "betor-movies");
         put(movies, "name", "BeTor • Filmes");
-        put(movies, "extra", new JSONArray()
-            .put(new JSONObject().put("name", "search").put("isRequired", false))
-            .put(new JSONObject().put("name", "skip").put("isRequired", false)));
+        JSONArray movieExtra = new JSONArray();
+        movieExtra.put(addonBetorExtra("search"));
+        movieExtra.put(addonBetorExtra("skip"));
+        put(movies, "extra", movieExtra);
         catalogs.put(movies);
         JSONObject series = new JSONObject();
         put(series, "type", "series");
         put(series, "id", "betor-series");
         put(series, "name", "BeTor • Séries");
-        put(series, "extra", new JSONArray()
-            .put(new JSONObject().put("name", "search").put("isRequired", false))
-            .put(new JSONObject().put("name", "skip").put("isRequired", false)));
+        JSONArray seriesExtra = new JSONArray();
+        seriesExtra.put(addonBetorExtra("search"));
+        seriesExtra.put(addonBetorExtra("skip"));
+        put(series, "extra", seriesExtra);
         catalogs.put(series);
         put(m, "catalogs", catalogs);
         res.header("Access-Control-Allow-Origin", "*");
         res.header("Cache-Control", "no-store");
         res.json(200, m.toString());
+    }
+
+    private JSONObject addonBetorExtra(String name) {
+        JSONObject extra = new JSONObject();
+        put(extra, "name", name);
+        put(extra, "isRequired", false);
+        return extra;
     }
 
     /** Static BeTor pages provide titles and posters; this path does not scrape torrent sites. */
@@ -3690,7 +3711,7 @@ public class WebApi implements HttpServer.Handler {
                 title.append("\nSeeds: ").append(torrent.seeds < 0 ? "?" : String.valueOf(torrent.seeds));
                 title.append(" • Peers: ").append(torrent.peers < 0 ? "?" : String.valueOf(torrent.peers));
                 if (torrent.languages != null && !torrent.languages.isEmpty()) title.append(" • ").append(torrent.languages);
-                if (torrent.size > 0) title.append(" • ").append(formatBytes(torrent.size));
+                if (torrent.size > 0) title.append(" • ").append(addonFormatBytes(torrent.size));
                 title.append("\n▶ reproduzir pelo NexShare");
                 put(stream, "title", title.toString());
 
