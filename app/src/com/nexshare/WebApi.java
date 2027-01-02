@@ -140,6 +140,8 @@ public class WebApi implements HttpServer.Handler {
     private volatile String lastAddonTaskStatus = "";
     private volatile String lastAddonMediaType = "";
     private volatile boolean lastAddonConversion;
+    private volatile String lastAddonDeliveryMode = "";
+    private volatile boolean lastAddonTorrentComplete;
     private volatile long lastAddonTorrentBytes;
     private volatile long lastAddonFileBytes;
     private volatile long lastAddonContiguousBytes;
@@ -3520,6 +3522,10 @@ public class WebApi implements HttpServer.Handler {
             addonStreamFile(req, res, key);
             return true;
         }
+        if (tail.equals("/direct")) {
+            addonDirectFile(req, res, key);
+            return true;
+        }
         if (tail.equals("/play") || tail.equals("/play/index.m3u8")) {
             addonPlay(req, res, key);
             return true;
@@ -3637,37 +3643,47 @@ public class WebApi implements HttpServer.Handler {
                         rejectedEpisodeFiles++;
                         continue;
                     }
-                    JSONObject stream = new JSONObject();
-                    put(stream, "name", "BeTor • " + torrent.provider);
-                    StringBuilder title = new StringBuilder(torrent.name == null ? "Torrent" : torrent.name);
-                    title.append("\nSeeds: ").append(torrent.seeds < 0 ? "?" : String.valueOf(torrent.seeds));
-                    title.append(" • Peers: ").append(torrent.peers < 0 ? "?" : String.valueOf(torrent.peers));
-                    if (torrent.languages != null && !torrent.languages.isEmpty()) title.append(" • ").append(torrent.languages);
-                    if (torrent.size > 0) title.append(" • ").append(addonFormatBytes(torrent.size));
-                    title.append("\n▶ reproduzir pelo NexShare");
-                    put(stream, "title", title.toString());
+                    boolean directReady = addonCompletedOriginalAvailable(torrent.hash, torrent.fileIndex);
+                    int variants = directReady && (max - out.length()) >= 2 ? 2 : 1;
+                    for (int variant = 0; variant < variants && out.length() < max; variant++) {
+                        boolean direct = directReady && variant == 0;
+                        JSONObject stream = new JSONObject();
+                        put(stream, "name", "BeTor • " + torrent.provider
+                            + (direct ? " • Original" : (directReady ? " • HLS compatibilidade" : "")));
+                        StringBuilder title = new StringBuilder(torrent.name == null ? "Torrent" : torrent.name);
+                        title.append("\nSeeds: ").append(torrent.seeds < 0 ? "?" : String.valueOf(torrent.seeds));
+                        title.append(" • Peers: ").append(torrent.peers < 0 ? "?" : String.valueOf(torrent.peers));
+                        if (torrent.languages != null && !torrent.languages.isEmpty()) title.append(" • ").append(torrent.languages);
+                        if (torrent.size > 0) title.append(" • ").append(addonFormatBytes(torrent.size));
+                        if (direct) title.append("\n✓ Torrent completo · arquivo original com HTTP Range");
+                        else if (directReady) title.append("\nHLS de compatibilidade · FFmpeg");
+                        else title.append("\n▶ reproduzir pelo NexShare");
+                        put(stream, "title", title.toString());
 
-                    StringBuilder url = new StringBuilder(base).append("/addon/").append(key)
-                        .append("/play/index.m3u8?h=").append(torrent.hash)
-                        .append("&probe=").append(encodeQuery(newAddonProbeToken()));
-                    if (torrent.fileIndex >= 0) url.append("&i=").append(torrent.fileIndex);
-                    List<String> trackers = torrent.trackers;
-                    if (trackers == null || trackers.isEmpty()) trackers = addonTrackerUrls(null);
-                    StringBuilder joinedTrackers = new StringBuilder();
-                    for (String tracker : trackers) {
-                        if (tracker == null || tracker.isEmpty()) continue;
-                        if (joinedTrackers.length() > 0) joinedTrackers.append('|');
-                        joinedTrackers.append(tracker);
+                        StringBuilder url = new StringBuilder(base).append("/addon/").append(key)
+                            .append(direct ? "/direct?h=" : "/play/index.m3u8?h=").append(torrent.hash)
+                            .append("&probe=").append(encodeQuery(newAddonProbeToken()));
+                        if (torrent.fileIndex >= 0) url.append("&i=").append(torrent.fileIndex);
+                        if (!direct) {
+                            List<String> trackers = torrent.trackers;
+                            if (trackers == null || trackers.isEmpty()) trackers = addonTrackerUrls(null);
+                            StringBuilder joinedTrackers = new StringBuilder();
+                            for (String tracker : trackers) {
+                                if (tracker == null || tracker.isEmpty()) continue;
+                                if (joinedTrackers.length() > 0) joinedTrackers.append('|');
+                                joinedTrackers.append(tracker);
+                            }
+                            if (joinedTrackers.length() > 0) url.append("&tr=").append(encodeQuery(joinedTrackers.toString()));
+                        }
+                        put(stream, "url", url.toString());
+
+                        JSONObject hints = new JSONObject();
+                        put(hints, "notWebReady", false);
+                        if (torrent.name != null && !torrent.name.isEmpty()) put(hints, "filename", torrent.name);
+                        if (torrent.size > 0) put(hints, "videoSize", torrent.size);
+                        put(stream, "behaviorHints", hints);
+                        out.put(stream);
                     }
-                    if (joinedTrackers.length() > 0) url.append("&tr=").append(encodeQuery(joinedTrackers.toString()));
-                    put(stream, "url", url.toString());
-
-                    JSONObject hints = new JSONObject();
-                    put(hints, "notWebReady", false);
-                    if (torrent.name != null && !torrent.name.isEmpty()) put(hints, "filename", torrent.name);
-                    if (torrent.size > 0) put(hints, "videoSize", torrent.size);
-                    put(stream, "behaviorHints", hints);
-                    out.put(stream);
                 }
                 if (out.length() > 0) {
                     lastBetorDiscoveryStatus = "Fontes BeTor devolvidas ao Nuvio";
@@ -3917,42 +3933,50 @@ public class WebApi implements HttpServer.Handler {
                         put(o, "name", st.optString("name", "NexShare"));
                         String title = st.optString("title", "");
                         put(o, "title", (title.isEmpty() ? "" : title + "\n") + "▶ desbridar no celular (NexShare)");
-                        // Keep Torrentio's display hints (filename/bingeGroup/videoSize) instead of
-                        // throwing them away: Stremio uses them to group and label the streams.
                         JSONObject hints = st.optJSONObject("behaviorHints");
                         JSONObject merged = hints != null ? new JSONObject(hints.toString()) : new JSONObject();
-                        // The addon now hands Nuvio a browser/ExoPlayer-friendly URL for
-                        // containers those players cannot read, so this is no longer a
-                        // web-only stream. Leaving this true made some clients jump straight
-                        // to their libmpv fallback even when the phone could serve MP4.
                         merged.put("notWebReady", false);
                         o.put("behaviorHints", merged);
-                        // Keep an HLS-shaped original source URL. /play/index.m3u8
-                        // now enters the stream handler directly, avoiding an extensionless
-                        // /stream hop between webOS and the final HLS playlist.
-                        StringBuilder u = new StringBuilder(base).append("/addon/").append(key).append("/play/index.m3u8?h=").append(hash);
-                        // Nuvio Legacy 2.0.8 probes HLS sources with GET Range: bytes=0-63.
-                        // The one-use token answers that probe without starting a torrent; the
-                        // next request to this same .m3u8 URL serves the real playlist.
-                        u.append("&probe=").append(encodeQuery(newAddonProbeToken()));
+
                         int fidx = st.optInt("fileIdx", -1);
-                        if (fidx >= 0) u.append("&i=").append(fidx);
-                        // Torrentio resolves peers through these trackers; without them the phone
-                        // relies on DHT only and magnets can sit at "fetching metadata" forever.
-                        JSONArray sources = st.optJSONArray("sources");
-                        StringBuilder trackers = new StringBuilder();
-                        if (sources != null) {
-                            for (int j = 0; j < sources.length(); j++) {
-                                String s = sources.optString(j, "");
-                                if (s.startsWith("tracker:")) {
-                                    if (trackers.length() > 0) trackers.append('|');
-                                    trackers.append(s.substring(8));
+                        boolean directReady = addonCompletedOriginalAvailable(hash, fidx);
+                        int variants = directReady && (maxStreams - out.length()) >= 2 ? 2 : 1;
+                        for (int variant = 0; variant < variants && out.length() < maxStreams; variant++) {
+                            boolean direct = directReady && variant == 0;
+                            JSONObject candidate = new JSONObject(o.toString());
+                            String candidateName = st.optString("name", "NexShare");
+                            if (direct) candidateName += " • Original";
+                            else if (directReady) candidateName += " • HLS compatibilidade";
+                            put(candidate, "name", candidateName);
+                            String candidateTitle = st.optString("title", "");
+                            if (direct) candidateTitle += (candidateTitle.isEmpty() ? "" : "\n")
+                                + "✓ Torrent completo · arquivo original com HTTP Range";
+                            else if (directReady) candidateTitle += (candidateTitle.isEmpty() ? "" : "\n")
+                                + "HLS de compatibilidade · FFmpeg";
+                            put(candidate, "title", (candidateTitle.isEmpty() ? "" : candidateTitle + "\n")
+                                + "▶ desbridar no celular (NexShare)");
+
+                            StringBuilder u = new StringBuilder(base).append("/addon/").append(key)
+                                .append(direct ? "/direct?h=" : "/play/index.m3u8?h=").append(hash);
+                            u.append("&probe=").append(encodeQuery(newAddonProbeToken()));
+                            if (fidx >= 0) u.append("&i=").append(fidx);
+                            if (!direct) {
+                                JSONArray sources = st.optJSONArray("sources");
+                                StringBuilder trackers = new StringBuilder();
+                                if (sources != null) {
+                                    for (int j = 0; j < sources.length(); j++) {
+                                        String source = sources.optString(j, "");
+                                        if (source.startsWith("tracker:")) {
+                                            if (trackers.length() > 0) trackers.append('|');
+                                            trackers.append(source.substring(8));
+                                        }
+                                    }
                                 }
+                                if (trackers.length() > 0) u.append("&tr=").append(encodeQuery(trackers.toString()));
                             }
+                            put(candidate, "url", u.toString());
+                            out.put(candidate);
                         }
-                        if (trackers.length() > 0) u.append("&tr=").append(encodeQuery(trackers.toString()));
-                        o.put("url", u.toString());
-                        out.put(o);
                     } else {
                         String direct = st.optString("url", "");
                         if (direct != null && !direct.isEmpty()) out.put(st);
@@ -4206,6 +4230,8 @@ public class WebApi implements HttpServer.Handler {
         put(out, "taskStatus", hls != null && hls.ref != null
             ? hls.ref.status() : lastAddonTaskStatus);
         put(out, "mediaType", lastAddonMediaType);
+        put(out, "deliveryMode", lastAddonDeliveryMode);
+        put(out, "torrentComplete", lastAddonTorrentComplete);
         put(out, "conversion", hls != null || lastAddonConversion);
         put(out, "torrentBytes", activeTask != null ? activeTask.done : lastAddonTorrentBytes);
         put(out, "fileBytes", hls != null && hls.ref != null
@@ -4702,6 +4728,7 @@ public class WebApi implements HttpServer.Handler {
         lastAddonFile = session.source.getName();
         lastAddonMediaType = session.source.getName();
         lastAddonConversion = true;
+        lastAddonDeliveryMode = "hls_progressivo";
         lastAddonTaskStatus = stream.status();
         lastAddonFileBytes = stream.downloaded();
         lastAddonContiguousBytes = stream.contiguous();
@@ -4723,9 +4750,13 @@ public class WebApi implements HttpServer.Handler {
     }
 
     private void addonPlay(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
-        // Request counters and User-Agent capture are centralized in addonStreamFile().
-        // The preflight probe is excluded there, so a real playback request is counted once.
-        addonStreamFile(req, res, key);
+        // HLS URL: keep the existing progressive path and its session semantics unchanged.
+        addonStreamFile(req, res, key, false);
+    }
+
+    private void addonDirectFile(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
+        // URI URL: this route is only advertised after the selected torrent file is complete.
+        addonStreamFile(req, res, key, true);
     }
 
     /** Nuvio 2.0.8 probes candidates with GET Range: bytes=0-63 (or HEAD on some clients). */
@@ -4788,6 +4819,11 @@ public class WebApi implements HttpServer.Handler {
      * on /api/file so they keep real byte-range seeking.
      */
     private void addonStreamFile(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
+        addonStreamFile(req, res, key, false);
+    }
+
+    private void addonStreamFile(HttpServer.Request req, HttpServer.Response res, String key,
+                                 boolean directOnly) throws IOException {
         if (addonSourceProbe(req, res)) return;
 
         final long arrivedAt = System.currentTimeMillis();
@@ -4826,6 +4862,8 @@ public class WebApi implements HttpServer.Handler {
                 lastAddonTaskStatus = "";
                 lastAddonMediaType = "";
                 lastAddonConversion = false;
+                lastAddonDeliveryMode = "";
+                lastAddonTorrentComplete = false;
                 lastAddonTorrentBytes = 0;
                 lastAddonFileBytes = 0;
                 lastAddonContiguousBytes = 0;
@@ -4835,17 +4873,19 @@ public class WebApi implements HttpServer.Handler {
                 lastAddonStatus = "Pedido de reprodução recebido do Nuvio";
             }
 
-            // Fast path: a retry can recover the current playback without waiting behind
-            // torrent resolution if this same torrent/file already has a live HLS process.
-            boolean handled = reuseActiveAddonHls(req, res, hash);
+            // A direct URI must never reuse an HLS session: webOS selected a different
+            // transport for this URL. HLS requests keep the old reuse path unchanged.
+            boolean handled = !directOnly && reuseActiveAddonHls(req, res, hash);
             if (!handled) {
                 setAddonRequestStage("Aguardando processamento seguro do torrent");
                 synchronized (addonPlaybackResolutionLock) {
-                    // Recheck after acquiring the lock: an earlier request may have created HLS.
-                    handled = reuseActiveAddonHls(req, res, hash);
+                    if (!directOnly) handled = reuseActiveAddonHls(req, res, hash);
                     if (!handled) {
-                        setAddonRequestStage("Resolvendo torrent e arquivo selecionado");
-                        addonStreamFileInternal(req, res, key);
+                        setAddonRequestStage(directOnly
+                            ? "Verificando arquivo completo para HTTP Range"
+                            : "Resolvendo torrent e arquivo selecionado");
+                        if (directOnly) addonDirectFileInternal(req, res);
+                        else addonStreamFileInternal(req, res, key);
                     }
                 }
             }
@@ -4884,6 +4924,132 @@ public class WebApi implements HttpServer.Handler {
             addonRequestBytes.remove();
             addonRequestHasHls.remove();
         }
+    }
+
+    /**
+     * Advertise an original-file URI only when the exact selected torrent file is
+     * complete, contiguous and has the expected on-disk length.
+     */
+    private boolean addonCompletedOriginalAvailable(String hash, int fileIndex) {
+        if (hash == null || !hash.matches("(?i)^[0-9a-f]{40,64}$") || fileIndex < 0) return false;
+        try {
+            DownloadManager dm = DownloadManager.get(ctx);
+            DownloadManager.Task task = dm.findByHash(hash);
+            if (task == null) return false;
+            TorrentEngine engine = dm.torrentEngine();
+            if (engine == null) return false;
+            List<JSONObject> files = engine.listFiles(task);
+            if (fileIndex >= files.size()) return false;
+            JSONObject entry = files.get(fileIndex);
+            String relativePath = entry.optString("path", "");
+            if (!TorrentEngine.isVideo(relativePath)
+                    || !AddonDeliveryPolicy.isSupportedCompleteContainer(relativePath)) return false;
+            String fullPath = entry.optString("fullPath", "");
+            if (fullPath.isEmpty()) fullPath = new File(task.dest, relativePath).getAbsolutePath();
+            File source = new File(fullPath);
+            DownloadManager.StreamRef stream = dm.streamRef(task, fileIndex);
+            if (stream == null) return false;
+            boolean complete;
+            try { complete = stream.complete(); }
+            catch (Throwable ignored) { return false; }
+            if (!AddonDeliveryPolicy.shouldAdvertiseDirect(relativePath, fileIndex, complete,
+                    source.isFile(), source.isFile() ? source.length() : 0L, stream.size())) return false;
+            stream.touch();
+            return true;
+        } catch (Throwable e) {
+            Log.w("NexShare-Direct", "Não foi possível verificar cópia completa: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Serves a previously advertised complete-file URI. Never falls back to HLS here. */
+    private void addonDirectFileInternal(HttpServer.Request req, HttpServer.Response res) throws IOException {
+        String hash = req.param("h");
+        if (hash == null || !hash.matches("(?i)^[0-9a-f]{40,64}$")) {
+            lastAddonStatus = "InfoHash inválido na rota de arquivo original";
+            lastAddonError = "hash inválido";
+            res.error(400, lastAddonError);
+            return;
+        }
+        int index = -1;
+        try { index = Integer.parseInt(req.param("i")); } catch (Exception ignored) { }
+        if (index < 0) {
+            lastAddonStatus = "Índice de arquivo ausente na rota direta";
+            lastAddonError = "file index obrigatório para arquivo original";
+            res.error(400, lastAddonError);
+            return;
+        }
+        DownloadManager dm = DownloadManager.get(ctx);
+        DownloadManager.Task task = dm.findByHash(hash);
+        if (task == null) {
+            lastAddonStatus = "A cópia completa não está mais disponível";
+            lastAddonError = "torrent completo removido antes da abertura; atualize as fontes para usar HLS";
+            res.header("Retry-After", "2");
+            res.error(503, lastAddonError);
+            return;
+        }
+        TorrentEngine engine = dm.torrentEngine();
+        if (engine == null) {
+            lastAddonStatus = "Motor de torrent indisponível para validar arquivo completo";
+            lastAddonError = "torrent engine unavailable";
+            res.error(503, lastAddonError);
+            return;
+        }
+        List<JSONObject> files = engine.listFiles(task);
+        if (index >= files.size()) {
+            lastAddonStatus = "Arquivo original não corresponde mais ao torrent";
+            lastAddonError = "file index fora da lista do torrent";
+            res.error(409, lastAddonError);
+            return;
+        }
+        JSONObject entry = files.get(index);
+        String relativePath = entry.optString("path", "");
+        if (!TorrentEngine.isVideo(relativePath)
+                || !AddonDeliveryPolicy.isSupportedCompleteContainer(relativePath)) {
+            lastAddonStatus = "Formato não autorizado para entrega direta";
+            lastAddonError = "somente MKV e TS completos usam a rota HTTP Range";
+            res.error(415, lastAddonError);
+            return;
+        }
+        String fullPath = entry.optString("fullPath", "");
+        if (fullPath.isEmpty()) fullPath = new File(task.dest, relativePath).getAbsolutePath();
+        File source = new File(fullPath);
+        DownloadManager.StreamRef stream = dm.streamRef(task, index);
+        if (stream == null) {
+            lastAddonStatus = "Arquivo não associado com segurança ao torrent";
+            lastAddonError = "não foi possível criar referência exclusiva ao arquivo";
+            res.error(503, lastAddonError);
+            return;
+        }
+        boolean complete;
+        try { complete = stream.complete(); }
+        catch (Throwable e) { complete = false; }
+        if (!AddonDeliveryPolicy.shouldAdvertiseDirect(relativePath, index, complete,
+                source.isFile(), source.isFile() ? source.length() : 0L, stream.size())) {
+            lastAddonStatus = "Arquivo original deixou de estar completo";
+            lastAddonError = "a verificação contígua ou o tamanho em disco não confirma 100%; escolha a fonte HLS";
+            res.header("Retry-After", "2");
+            res.error(503, lastAddonError);
+            return;
+        }
+
+        stream.touch();
+        lastAddonHash = hash.toLowerCase(Locale.ROOT);
+        lastAddonFile = relativePath;
+        lastAddonMediaType = relativePath;
+        lastAddonTaskStatus = task.status == null ? "" : task.status;
+        lastAddonSourceExists = true;
+        lastAddonSourceLength = source.length();
+        lastAddonFileBytes = stream.downloaded();
+        lastAddonContiguousBytes = stream.contiguous();
+        lastAddonTorrentBytes = task.done;
+        lastAddonConversion = false;
+        lastAddonDeliveryMode = "arquivo_original_http_range";
+        lastAddonTorrentComplete = true;
+        lastAddonStatus = "Torrent 100% verificado; entregando arquivo original por HTTP Range";
+        lastAddonError = "";
+        setAddonRequestStage("Enviando arquivo original completo; FFmpeg/HLS não é necessário");
+        file(req, res, source, stream);
     }
 
     private void addonStreamFileInternal(HttpServer.Request req, HttpServer.Response res, String key) throws IOException {
@@ -5093,6 +5259,7 @@ public class WebApi implements HttpServer.Handler {
         }
 
         lastAddonHlsSessionId = session.id;
+        lastAddonDeliveryMode = "hls_progressivo";
         setAddonRequestStage("Aguardando o primeiro segmento HLS");
         lastAddonFileBytes = ref.downloaded();
         lastAddonContiguousBytes = ref.contiguous();
