@@ -878,10 +878,17 @@ public class TorrentEngine {
             long contiguousBytes = Math.min(fileContiguous(t, file), fileSize);
             long playbackReadBytes = TorrentPieceWindowPolicy.frontierBytes(
                 t.fromAddon && t.ephemeral, contiguousBytes, t.addonPlaybackReadBytes, fileSize);
-            int frontier = -1;
+            int playbackFrontier = -1;
             if (playbackReadBytes < fileSize && pieceLength > 0) {
-                long absoluteFrontier = fileOffset + playbackReadBytes;
-                frontier = (int) Math.max(first, Math.min((long) last, absoluteFrontier / pieceLength));
+                long absoluteRead = fileOffset + playbackReadBytes;
+                playbackFrontier = (int) Math.max(first, Math.min((long) last, absoluteRead / pieceLength));
+            }
+            // The piece that actually blocks the next sequential read is at the verified
+            // contiguous boundary, not the piece FFmpeg has already consumed.
+            int frontier = -1;
+            if (contiguousBytes < fileSize && pieceLength > 0) {
+                long absoluteMissing = fileOffset + contiguousBytes;
+                frontier = (int) Math.max(first, Math.min((long) last, absoluteMissing / pieceLength));
             }
 
             int windowStart = t.addonPieceWindowStart >= first
@@ -912,6 +919,7 @@ public class TorrentEngine {
             out.put("contiguousBytes", contiguousBytes);
             out.put("playbackReadBytes", playbackReadBytes);
             out.put("frontierUsesPlaybackReadPosition", t.fromAddon && t.ephemeral);
+            out.put("playbackFrontierPiece", playbackFrontier);
             out.put("frontierPiece", frontier);
             out.put("frontierPieceComplete", frontier < 0);
             out.put("frontierPieceHave", frontier < 0 || h.havePiece(frontier));
