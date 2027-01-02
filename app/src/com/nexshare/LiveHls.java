@@ -40,6 +40,8 @@ public final class LiveHls {
     private static File root;
     private static Thread cleaner;
     private static final Object DIAG_LOCK = new Object();
+    private static volatile long cachedAddonAheadBytes;
+    private static volatile long cachedAddonAheadComputedAt;
 
     private LiveHls() { }
 
@@ -51,7 +53,7 @@ public final class LiveHls {
         public final Process process;
         public final File source;
         public final DownloadManager.StreamRef ref;
-        /** Disk-backed HLS lead limit captured when this session starts. */
+        /** Current disk-backed HLS lead limit; it can change while the session is playing. */
         public volatile long aheadLimitBytes;
         /** True when short segments are cut between keyframes for long-GOP sources. */
         public final boolean splitByTime;
@@ -380,7 +382,7 @@ public final class LiveHls {
                     "nexshare-hls-out");
                 junk.setDaemon(true);
                 junk.start();
-                Thread feeder = new Thread(() -> feed(session), "nexshare-hls-in");
+                Thread feeder = new Thread(() -> feed(session, ctx), "nexshare-hls-in");
                 feeder.setDaemon(true);
                 session.feeder = feeder;
                 feeder.start();
@@ -509,13 +511,20 @@ public final class LiveHls {
 
     /** One shared disk budget prevents multiple simultaneous addon streams multiplying the limit. */
     private static long totalAddonAheadBytes() {
-        long total = 0L;
+        long now = System.currentTimeMillis();
+        if (now - cachedAddonAheadComputedAt < 500L) return cachedAddonAheadBytes;
+        synchronized (LiveHls.class) {
+            now = System.currentTimeMillis();
+            if (now - cachedAddonAheadComputedAt < 500L) return cachedAddonAheadBytes;
+            long total = 0L;
         for (Session session : SESSIONS.values()) {
             if (session.ref == null || !session.ref.isAddonEphemeral() || !session.processAlive()) continue;
             long ahead = session.aheadBytes();
             if (ahead > 0L && total <= Long.MAX_VALUE - ahead) total += ahead;
+            cachedAddonAheadBytes = total;
+            cachedAddonAheadComputedAt = now;
+            return total;
         }
-        return total;
     }
 
     public static boolean hasActiveSessions() {
@@ -614,7 +623,7 @@ public final class LiveHls {
         for (String id : new ArrayList<>(SESSIONS.keySet())) stop(id);
     }
 
-    private static void feed(Session session) {
+    private static void feed(Session session, Context ctx) {
         Process process = session.process;
         File source = session.source;
         DownloadManager.StreamRef ref = session.ref;
