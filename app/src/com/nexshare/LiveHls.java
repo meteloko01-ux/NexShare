@@ -517,10 +517,11 @@ public final class LiveHls {
             now = System.currentTimeMillis();
             if (now - cachedAddonAheadComputedAt < 500L) return cachedAddonAheadBytes;
             long total = 0L;
-        for (Session session : SESSIONS.values()) {
-            if (session.ref == null || !session.ref.isAddonEphemeral() || !session.processAlive()) continue;
-            long ahead = session.aheadBytes();
-            if (ahead > 0L && total <= Long.MAX_VALUE - ahead) total += ahead;
+            for (Session session : SESSIONS.values()) {
+                if (session.ref == null || !session.ref.isAddonEphemeral() || !session.processAlive()) continue;
+                long ahead = session.aheadBytes();
+                if (ahead > 0L && total <= Long.MAX_VALUE - ahead) total += ahead;
+            }
             cachedAddonAheadBytes = total;
             cachedAddonAheadComputedAt = now;
             return total;
