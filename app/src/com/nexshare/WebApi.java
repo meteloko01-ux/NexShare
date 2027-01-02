@@ -3599,6 +3599,8 @@ public class WebApi implements HttpServer.Handler {
             for (int i = 0; i < torrents.size() && out.length() < max; i++) {
                 BeTorCatalog.Torrent torrent = torrents.get(i);
                 if (torrent == null || torrent.hash == null || torrent.hash.isEmpty()) continue;
+                // Never let the generic best-file selector choose a different episode.
+                if ("series".equals(type) && season > 0 && episode > 0 && torrent.fileIndex < 0) continue;
                 JSONObject stream = new JSONObject();
                 put(stream, "name", "BeTor • " + torrent.provider);
                 StringBuilder title = new StringBuilder(torrent.name == null ? "Torrent" : torrent.name);
