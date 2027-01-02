@@ -273,12 +273,13 @@ final class BeTorCatalog {
         if (parts.imdb.isEmpty() && parts.tmdb.isEmpty()) return Collections.emptyList();
         if (season <= 0) season = parts.season;
         if (episode <= 0) episode = parts.episode;
+
         List<Torrent> found = new ArrayList<>();
+        Set<String> seenHashes = new HashSet<>();
         boolean exactEpisode = "series".equals(type) && season > 0 && episode > 0;
 
-        // For a concrete episode, ask the indexed API first with BOTH coordinates.
-        // The static season page contains rows for several episodes and must never be
-        // treated as an episode-specific result without verifying each torrent below.
+        // For a concrete episode, query BeTor's indexed API using BOTH coordinates.
+        // Every item must still prove that its selected file is this exact episode.
         if (exactEpisode) {
             try {
                 StringBuilder path = new StringBuilder("/v1/items/?");
@@ -287,42 +288,48 @@ final class BeTorCatalog {
                 path.append("&item_type=tv&page=1&size=100")
                     .append("&season=").append(season)
                     .append("&episode=").append(episode);
-                JSONObject page = fetchApi(path.toString(), 1800);
+                JSONObject page = fetchApi(path.toString(), 2500);
                 JSONArray items = page.optJSONArray("items");
                 if (items == null) items = page.optJSONArray("results");
                 if (items != null) for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
                     Torrent torrent = torrentFromApi(item, season, episode);
-                    if (torrent != null && isExactEpisode(torrent, season, episode)) found.add(torrent);
+                    if (torrent != null && isExactEpisode(torrent, season, episode)) {
+                        addTorrentUnique(found, seenHashes, torrent);
+                    }
+                }
+            } catch (IOException ignored) { }
+        } else if (!parts.imdb.isEmpty()) {
+            // Preserve BeTor's detail-page results, but do not let them prevent the
+            // indexed API from contributing sources from its other registered providers.
+            try {
+                String detailPath = "/imdb/" + parts.imdb + "/";
+                for (Torrent torrent : torrentsFromHtml(fetchSitePage(detailPath), 0, 0)) {
+                    addTorrentUnique(found, seenHashes, torrent);
                 }
             } catch (IOException ignored) { }
         }
 
-        // Movies and broad series lookups retain the normal detail-page-first behavior.
-        if (found.isEmpty() && !parts.imdb.isEmpty() && !exactEpisode) {
+        // The season page is only a fallback for a specific episode whose exact API
+        // lookup returned nothing. Never return a neighbouring episode or a pack.
+        if (found.isEmpty() && exactEpisode && !parts.imdb.isEmpty()) {
             try {
-                String detailPath = "/imdb/" + parts.imdb + "/";
-                found.addAll(torrentsFromHtml(fetchSitePage(detailPath), 0, 0));
-            } catch (IOException ignored) { }
-        }
-
-        // Fallback to the season page only after the exact API lookup. Every row must
-        // identify the requested episode by file name, release name, or explicit metadata.
-        if (found.isEmpty() && !parts.imdb.isEmpty()) {
-            try {
-                String detailPath = "/imdb/" + parts.imdb
-                    + (season > 0 ? "/season/" + season : "") + "/";
+                String detailPath = "/imdb/" + parts.imdb + "/season/" + season + "/";
                 List<Torrent> pageTorrents = torrentsFromHtml(
                     fetchSitePage(detailPath), season, episode);
                 for (Torrent torrent : pageTorrents) {
-                    if (!exactEpisode || isExactEpisode(torrent, season, episode)) found.add(torrent);
+                    if (isExactEpisode(torrent, season, episode)) {
+                        addTorrentUnique(found, seenHashes, torrent);
+                    }
                 }
             } catch (IOException ignored) { }
         }
 
-        // TMDB fallback (and generic no-episode lookups) still uses the indexed API.
-        if (found.isEmpty() && !exactEpisode) {
+        // Always merge the indexed API with any detail-page results. This is critical:
+        // a Redestorrents result must not suppress indexed results from bludv or the
+        // other providers registered in BeTor.
+        if (!exactEpisode) {
             try {
                 StringBuilder path = new StringBuilder("/v1/items/?");
                 if (!parts.imdb.isEmpty()) path.append("imdb_id=").append(encode(parts.imdb));
@@ -331,18 +338,21 @@ final class BeTorCatalog {
                     .append("&page=1&size=100");
                 if (season > 0) path.append("&season=").append(season);
                 if (episode > 0) path.append("&episode=").append(episode);
-                JSONObject page = fetchApi(path.toString(), 1800);
+                JSONObject page = fetchApi(path.toString(), 2500);
                 JSONArray items = page.optJSONArray("items");
                 if (items == null) items = page.optJSONArray("results");
                 if (items != null) for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
                     Torrent torrent = torrentFromApi(item, season, episode);
-                    if (torrent == null) continue;
-                    if (!exactEpisode || isExactEpisode(torrent, season, episode)) found.add(torrent);
+                    if (torrent != null) addTorrentUnique(found, seenHashes, torrent);
                 }
             } catch (IOException ignored) { }
         }
+
+        // Run BeTor's aggregate search even when one provider already has a source.
+        // The cooldown prevents repeated full searches when Nuvio refreshes the title.
+        startSearchAsync(type, parts, season, episode);
 
         Collections.sort(found, new Comparator<Torrent>() {
             @Override public int compare(Torrent a, Torrent b) {
@@ -351,8 +361,14 @@ final class BeTorCatalog {
                 return Long.compare(b.peers, a.peers);
             }
         });
-        if (found.isEmpty()) startSearchAsync(type, parts, season, episode);
         return found;
+    }
+
+    private static void addTorrentUnique(List<Torrent> target, Set<String> seenHashes,
+                                         Torrent torrent) {
+        if (torrent == null || torrent.hash == null || torrent.hash.trim().isEmpty()) return;
+        String hash = torrent.hash.trim().toLowerCase(Locale.ROOT);
+        if (seenHashes.add(hash)) target.add(torrent);
     }
 
     private static Torrent torrentFromApi(JSONObject item, int season, int episode) {
