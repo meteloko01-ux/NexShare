@@ -571,7 +571,7 @@ final class BeTorCatalog {
                     "text/html,application/xhtml+xml");
                 String name = cleanTitle(innerText(html, "h2"));
                 if (!isUsableSearchTitle(name)) {
-                    Matcher metaTags = Pattern.compile("(?is)<meta\\\\b[^>]*>").matcher(html);
+                    Matcher metaTags = Pattern.compile("(?is)<meta\\b[^>]*>").matcher(html);
                     while (metaTags.find()) {
                         String tag = metaTags.group();
                         if ("og:title".equalsIgnoreCase(attr(tag, "property"))) {
