@@ -471,14 +471,17 @@ final class BeTorCatalog {
 
         if (torrent.hasEpisodeMetadata) {
             if (torrent.seasonNumber != season || torrent.episodeNumber != episode) return false;
-            if (torrent.files.size() == 1) torrent.fileIndex = 0;
+            if (torrent.files.size() != 1) return false;
+            torrent.fileIndex = 0;
             return true;
         }
 
         if (isMultiEpisodeRelease(torrent.name)) return false;
         EpisodeNumber release = episodeFromText(torrent.name);
         if (release == null || release.season != season || release.episode != episode) return false;
-        if (torrent.files.size() == 1) torrent.fileIndex = 0;
+        // A release label is not enough: Nuvio needs a verified internal file index.
+        if (torrent.files.size() != 1) return false;
+        torrent.fileIndex = 0;
         return true;
     }
 
