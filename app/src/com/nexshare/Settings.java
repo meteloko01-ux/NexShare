@@ -3,6 +3,7 @@ package com.nexshare;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.StatFs;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -404,14 +405,57 @@ public final class Settings {
         prefs(c).edit().putInt("addonCleanupIdleSeconds", seconds).apply();
     }
 
-    /** HLS data allowed ahead of TV consumption; stored on disk, not a RAM buffer. */
+    private static final long HLS_MIB = 1024L * 1024L;
+    private static final long HLS_GIB = 1024L * HLS_MIB;
+    private static final int HLS_AHEAD_MIN_MIB = 64;
+    private static final int HLS_AHEAD_MAX_MIB = 1024;
+
+    /** Automatic mode uses disk space, because HLS segments are stored in the app cache, not RAM. */
+    public static boolean addonHlsAheadAutoEnabled(Context c) {
+        return prefs(c).getBoolean("addonHlsAheadAuto", true);
+    }
+
+    public static void setAddonHlsAheadAutoEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("addonHlsAheadAuto", enabled).apply();
+    }
+
+    /** Manually selected ceiling, retained even while automatic mode is enabled. */
+    public static int addonHlsAheadConfiguredMiB(Context c) {
+        int value = prefs(c).getInt("addonHlsAheadMiB", 512);
+        return Math.max(HLS_AHEAD_MIN_MIB, Math.min(HLS_AHEAD_MAX_MIB, value));
+    }
+
+    /** Free bytes on the same filesystem that stores HLS cache files. */
+    public static long addonHlsStorageAvailableBytes(Context c) {
+        try {
+            return new StatFs(c.getCacheDir().getAbsolutePath()).getAvailableBytes();
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    /**
+     * Effective HLS lead limit. Automatic mode reserves at least 2 GiB or 5% of
+     * currently free storage, then uses at most one quarter of the remainder,
+     * capped at 1 GiB. This is a disk budget, not a RAM allocation.
+     */
     public static int addonHlsAheadLimitMiB(Context c) {
-        return prefs(c).getInt("addonHlsAheadLimitMiB", 128);
+        if (!addonHlsAheadAutoEnabled(c)) return addonHlsAheadConfiguredMiB(c);
+        long available = addonHlsStorageAvailableBytes(c);
+        long reserve = Math.max(2L * HLS_GIB, available / 20L);
+        long usable = Math.max(HLS_AHEAD_MIN_MIB * HLS_MIB, available - reserve);
+        long candidateMiB = (usable / 4L) / HLS_MIB;
+        return (int) Math.max(HLS_AHEAD_MIN_MIB,
+            Math.min(HLS_AHEAD_MAX_MIB, candidateMiB));
+    }
+
+    public static long addonHlsAheadLimitBytes(Context c) {
+        return (long) addonHlsAheadLimitMiB(c) * HLS_MIB;
     }
 
     public static void setAddonHlsAheadLimitMiB(Context c, int mib) {
-        if (mib < 64) mib = 64;
-        if (mib > 256) mib = 256;
-        prefs(c).edit().putInt("addonHlsAheadLimitMiB", mib).apply();
+        if (mib < HLS_AHEAD_MIN_MIB) mib = HLS_AHEAD_MIN_MIB;
+        if (mib > HLS_AHEAD_MAX_MIB) mib = HLS_AHEAD_MAX_MIB;
+        prefs(c).edit().putInt("addonHlsAheadMiB", mib).apply();
     }
 }

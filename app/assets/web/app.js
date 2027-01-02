@@ -4146,10 +4146,13 @@ function DebridHub(body, win) {
         ...[[15,'15 segundos'],[30,'30 segundos'],[60,'1 minuto'],[120,'2 minutos'],[300,'5 minutos']].map(([v,l]) => el('option', { value: v, text: l }))),
       el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Uma pausa maior que esse tempo também será tratada como encerramento.' })),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
-      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Buffer HLS à frente da TV:' }),
-      el('select', { id: 'addonHlsAheadMiB', value: 128, style: { padding: '7px 9px', border: '1px solid #cbd5e1', borderRadius: '6px' } },
-        ...[[64,'64 MiB'],[96,'96 MiB'],[128,'128 MiB'],[192,'192 MiB'],[256,'256 MiB']].map(([v,l]) => el('option', { value: v, text: l }))),
-      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Maior buffer pode suavizar o começo, usando mais espaço temporário em disco.' })),
+      el('span', { class: 'dim', style: { fontSize: '12px' }, text: 'Reserva HLS antes da TV:' }),
+      el('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
+        el('input', { id: 'addonHlsAheadAuto', type: 'checkbox', checked: true, style: { width: '16px', height: '16px', margin: 0 } }),
+        el('span', { text: 'Automático (até 1 GiB)' })),
+      el('select', { id: 'addonHlsAheadMiB', value: 512, disabled: true, style: { padding: '7px 9px', border: '1px solid #cbd5e1', borderRadius: '6px' } },
+        ...[[64,'64 MiB'],[128,'128 MiB'],[256,'256 MiB'],[384,'384 MiB'],[512,'512 MiB'],[768,'768 MiB'],[1024,'1 GiB']].map(([v,l]) => el('option', { value: v, text: l }))),
+      el('span', { id: 'addonHlsAheadHint', class: 'dim', style: { fontSize: '12px', flexBasis: '100%' }, text: 'O automático usa o espaço livre do armazenamento e preserva uma reserva para o Android.' })),
     el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' } },
       el('button', { class: 'btn primary', onclick: () => saveAddonSetting('cleanup') }, icon('download'), ' Salvar limpeza e buffer'),
       el('button', { class: 'btn danger', onclick: cleanupAddonNow }, icon('trash'), ' Apagar temporários do addon agora')),
@@ -4184,6 +4187,14 @@ function DebridHub(body, win) {
     if (t === 'addon') refreshAddonActivity();
   }
 
+  const hlsAutoToggle = $('#addonHlsAheadAuto');
+  if (hlsAutoToggle) hlsAutoToggle.addEventListener('change', () => {
+    $('#addonHlsAheadMiB').disabled = hlsAutoToggle.checked;
+    $('#addonHlsAheadHint').textContent = hlsAutoToggle.checked
+      ? 'Automático: usa o espaço livre do armazenamento, até 1 GiB.'
+      : 'Manual: escolha até 1 GiB. A sessão ativa recebe o novo limite ao confirmar.';
+  });
+
   async function loadAddonSettings() {
     try {
       const r = await api('addon/health');
@@ -4193,7 +4204,15 @@ function DebridHub(body, win) {
       if (r.metadataTimeoutMs != null) $('#addonMetadataTimeout').value = Math.min(7000, Math.max(5000, Number(r.metadataTimeoutMs) || 7000));
       if ($('#addonAutoCleanup')) $('#addonAutoCleanup').checked = r.autoCleanup !== false;
       if (r.cleanupIdleSeconds != null) $('#addonCleanupIdleSeconds').value = String(r.cleanupIdleSeconds);
-      if (r.hlsAheadMiB != null) $('#addonHlsAheadMiB').value = String(r.hlsAheadMiB);
+      if ($('#addonHlsAheadAuto')) {
+        $('#addonHlsAheadAuto').checked = r.hlsAheadAuto !== false;
+        $('#addonHlsAheadMiB').disabled = $('#addonHlsAheadAuto').checked;
+        $('#addonHlsAheadMiB').value = String(r.hlsAheadConfiguredMiB || 512);
+        const freeGiB = Number(r.hlsAheadStorageFreeBytes || 0) / (1024 * 1024 * 1024);
+        $('#addonHlsAheadHint').textContent = $('#addonHlsAheadAuto').checked
+          ? 'Automático ativo: limite efetivo ' + (r.hlsAheadMiB || 0) + ' MiB · ' + freeGiB.toFixed(1) + ' GiB livres. Atualiza a sessão em andamento.'
+          : 'Manual: ' + (r.hlsAheadConfiguredMiB || 512) + ' MiB. A alteração também vale para a sessão em andamento.';
+      }
     } catch { /* ignore */ }
   }
 
@@ -4207,10 +4226,18 @@ function DebridHub(body, win) {
       else if (which === 'cleanup') {
         body.autoCleanup = !!$('#addonAutoCleanup').checked;
         body.cleanupIdleSeconds = parseInt($('#addonCleanupIdleSeconds').value) || 60;
-        body.hlsAheadMiB = parseInt($('#addonHlsAheadMiB').value) || 128;
+        body.hlsAheadAuto = !!$('#addonHlsAheadAuto').checked;
+        body.hlsAheadMiB = parseInt($('#addonHlsAheadMiB').value) || 512;
       }
-      await api('addon/settings', null, { method: 'POST', body: JSON.stringify(body) });
-      toast('Configuração salva');
+      const saved = await api('addon/settings', null, { method: 'POST', body: JSON.stringify(body) });
+      if (which === 'cleanup') {
+        const active = Number(saved.activeHlsLimitsUpdated || 0);
+        toast('Configuração salva · buffer ' + (saved.hlsAheadAuto ? 'automático' : 'manual') +
+          ' em ' + (saved.hlsAheadMiB || 0) + ' MiB' +
+          (active ? ' · aplicada à sessão ativa' : ''));
+      } else {
+        toast('Configuração salva');
+      }
       loadAddonSettings();
     } catch (e) { toast('Falha ao salvar: ' + e.message); }
   }

@@ -4089,6 +4089,9 @@ public class WebApi implements HttpServer.Handler {
         put(o, "autoCleanup", Settings.addonAutoCleanupEnabled(ctx));
         put(o, "cleanupIdleSeconds", Settings.addonCleanupIdleSeconds(ctx));
         put(o, "hlsAheadMiB", Settings.addonHlsAheadLimitMiB(ctx));
+        put(o, "hlsAheadAuto", Settings.addonHlsAheadAutoEnabled(ctx));
+        put(o, "hlsAheadConfiguredMiB", Settings.addonHlsAheadConfiguredMiB(ctx));
+        put(o, "hlsAheadStorageFreeBytes", Settings.addonHlsStorageAvailableBytes(ctx));
         put(o, "manifestPath", "/addon/" + Settings.apiKey(ctx) + "/manifest.json");
         boolean test = isOn(req, null, "test");
         boolean ok = true;
@@ -4166,6 +4169,9 @@ public class WebApi implements HttpServer.Handler {
         put(out, "autoCleanup", Settings.addonAutoCleanupEnabled(ctx));
         put(out, "cleanupIdleSeconds", Settings.addonCleanupIdleSeconds(ctx));
         put(out, "hlsAheadMiB", Settings.addonHlsAheadLimitMiB(ctx));
+        put(out, "hlsAheadAuto", Settings.addonHlsAheadAutoEnabled(ctx));
+        put(out, "hlsAheadConfiguredMiB", Settings.addonHlsAheadConfiguredMiB(ctx));
+        put(out, "hlsAheadStorageFreeBytes", Settings.addonHlsStorageAvailableBytes(ctx));
         put(out, "bytesSentThisRequest", hls != null
             ? hls.httpBytesSent() : addonBytesSentThisRequest.get());
         put(out, "lastRequestAt", lastAddonRequestAt);
@@ -4257,7 +4263,7 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsSessionPlaylistLastSegment", hls.lastPlaylistLastSegment());
         } else {
             put(out, "ffmpegAheadBytes", 0);
-            put(out, "ffmpegAheadLimitBytes", Settings.addonHlsAheadLimitMiB(ctx) * 1024L * 1024L);
+            put(out, "ffmpegAheadLimitBytes", Settings.addonHlsAheadLimitBytes(ctx));
             put(out, "ffmpegState", LiveRemux.lastState());
             put(out, "ffmpegError", LiveRemux.lastError());
             put(out, "ffmpegInputBytes", LiveRemux.lastInputBytes());
@@ -4336,14 +4342,29 @@ public class WebApi implements HttpServer.Handler {
         if (body.has("cleanupIdleSeconds")) {
             Settings.setAddonCleanupIdleSeconds(ctx, body.optInt("cleanupIdleSeconds", 60));
         }
-        if (body.has("hlsAheadMiB")) {
-            Settings.setAddonHlsAheadLimitMiB(ctx, body.optInt("hlsAheadMiB", 128));
+        boolean hlsAheadChanged = false;
+        if (body.has("hlsAheadAuto")) {
+            Settings.setAddonHlsAheadAutoEnabled(ctx, body.optBoolean("hlsAheadAuto", true));
+            hlsAheadChanged = true;
         }
+        if (body.has("hlsAheadMiB")) {
+            Settings.setAddonHlsAheadLimitMiB(ctx, body.optInt("hlsAheadMiB", 512));
+            hlsAheadChanged = true;
+        }
+        int activeHlsLimitsUpdated = hlsAheadChanged
+            ? LiveHls.refreshAddonAheadLimits(ctx) : 0;
         // Only changing the scraper endpoint invalidates cached source results.
         // Saving cleanup/buffer settings must not silently change the torrent choices
         // returned for the same title on the next Nuvio request.
         if (scraperUrlChanged) scraperCache.clear();
-        res.json(200, "{\"ok\":true}");
+        JSONObject saved = new JSONObject();
+        put(saved, "ok", true);
+        put(saved, "hlsAheadAuto", Settings.addonHlsAheadAutoEnabled(ctx));
+        put(saved, "hlsAheadMiB", Settings.addonHlsAheadLimitMiB(ctx));
+        put(saved, "hlsAheadConfiguredMiB", Settings.addonHlsAheadConfiguredMiB(ctx));
+        put(saved, "hlsAheadStorageFreeBytes", Settings.addonHlsStorageAvailableBytes(ctx));
+        put(saved, "activeHlsLimitsUpdated", activeHlsLimitsUpdated);
+        res.json(200, saved.toString());
     }
 
     /** Removes only temporary torrents created through the Nuvio addon. */

@@ -52,7 +52,7 @@ public final class LiveHls {
         public final File source;
         public final DownloadManager.StreamRef ref;
         /** Disk-backed HLS lead limit captured when this session starts. */
-        public final long aheadLimitBytes;
+        public volatile long aheadLimitBytes;
         /** True when short segments are cut between keyframes for long-GOP sources. */
         public final boolean splitByTime;
         public volatile long lastAccess = System.currentTimeMillis();
@@ -495,6 +495,29 @@ public final class LiveHls {
         return total;
     }
 
+    /** Apply a newly saved HLS limit to already-running addon sessions without restarting FFmpeg. */
+    public static int refreshAddonAheadLimits(Context ctx) {
+        long limit = Settings.addonHlsAheadLimitBytes(ctx);
+        int updated = 0;
+        for (Session session : SESSIONS.values()) {
+            if (session.ref == null || !session.ref.isAddonEphemeral() || !session.processAlive()) continue;
+            session.aheadLimitBytes = Math.max(64L * 1024L * 1024L, limit);
+            updated++;
+        }
+        return updated;
+    }
+
+    /** One shared disk budget prevents multiple simultaneous addon streams multiplying the limit. */
+    private static long totalAddonAheadBytes() {
+        long total = 0L;
+        for (Session session : SESSIONS.values()) {
+            if (session.ref == null || !session.ref.isAddonEphemeral() || !session.processAlive()) continue;
+            long ahead = session.aheadBytes();
+            if (ahead > 0L && total <= Long.MAX_VALUE - ahead) total += ahead;
+        }
+        return total;
+    }
+
     public static boolean hasActiveSessions() {
         return STARTING.get() > 0 || activeSessions() > 0;
     }
@@ -626,11 +649,15 @@ public final class LiveHls {
                 if (ref != null && ref.isAddonEphemeral()) {
                     long now = System.currentTimeMillis();
                     if (now >= nextAheadCheck) {
-                        aheadCached = session.aheadBytes();
-                        nextAheadCheck = now + 150L;
+                        // Re-read the effective limit while playing: changing the setting applies
+                        // to this session, and automatic mode can shrink/grow with free disk space.
+                        session.aheadLimitBytes = Math.max(64L * 1024L * 1024L,
+                            Settings.addonHlsAheadLimitBytes(ctx));
+                        aheadCached = totalAddonAheadBytes();
+                        nextAheadCheck = now + 500L;
                     }
                     if (aheadCached >= session.aheadLimitBytes) {
-                        session.state = "FFmpeg aguardando a TV consumir HLS ("
+                        session.state = "FFmpeg aguardando a TV consumir HLS (buffer total "
                             + aheadCached + "/" + session.aheadLimitBytes + " bytes)";
                         try { Thread.sleep(120L); }
                         catch (InterruptedException e) {
