@@ -5,10 +5,6 @@ public final class TorrentPieceWindowPolicy {
     /** Bounded disk-write queue, above libtorrent's 100 MiB default. */
     public static final int MAX_QUEUED_DISK_MIB = 128;
     private static final long MIB = 1024L * 1024L;
-    /** Refill the contiguous playback reserve when it falls to this level. */
-    public static final long SEQUENTIAL_RESUME_AHEAD_BYTES = 256L * MIB;
-    /** Return to rarest-first only after a larger continuous reserve has accumulated. */
-    public static final long RAREST_FIRST_START_AHEAD_BYTES = 512L * MIB;
 
     private TorrentPieceWindowPolicy() { }
 
@@ -17,22 +13,9 @@ public final class TorrentPieceWindowPolicy {
         return isolatedAddon;
     }
 
-    /** Start add-on streams sequentially to build a contiguous prefix; legacy stays unchanged. */
+    /** Keep classic sequential mode for normal downloads, but not for add-on streaming. */
     public static boolean useSequentialDownload(boolean isolatedAddon) {
-        return true;
-    }
-
-    /**
-     * Add-on mode is adaptive: refill a contiguous reserve first, then let rarest-first
-     * maximize background swarm throughput. Hysteresis prevents toggling every refresh.
-     */
-    public static boolean shouldUseSequentialDownload(boolean isolatedAddon,
-                                                       boolean currentlySequential,
-                                                       long contiguousAheadBytes) {
-        if (!isolatedAddon) return true;
-        long ahead = Math.max(0L, contiguousAheadBytes);
-        if (currentlySequential) return ahead < RAREST_FIRST_START_AHEAD_BYTES;
-        return ahead <= SEQUENTIAL_RESUME_AHEAD_BYTES;
+        return !isolatedAddon;
     }
 
     /** The interior sentinel follows the same base priority as the selected-file tail. */
