@@ -70,6 +70,9 @@ final class BeTorCatalog {
         long peers = -1;
         long size = -1;
         int fileIndex = -1;
+        int seasonNumber = -1;
+        int episodeNumber = -1;
+        boolean hasEpisodeMetadata;
         final List<String> trackers = new ArrayList<>();
         final List<String> files = new ArrayList<>();
     }
@@ -271,17 +274,55 @@ final class BeTorCatalog {
         if (season <= 0) season = parts.season;
         if (episode <= 0) episode = parts.episode;
         List<Torrent> found = new ArrayList<>();
+        boolean exactEpisode = "series".equals(type) && season > 0 && episode > 0;
 
-        // The BeTor detail page already embeds the public magnets; use it first for IMDb IDs.
-        if (!parts.imdb.isEmpty()) {
+        // For a concrete episode, ask the indexed API first with BOTH coordinates.
+        // The static season page contains rows for several episodes and must never be
+        // treated as an episode-specific result without verifying each torrent below.
+        if (exactEpisode) {
             try {
-                String detailPath = "/imdb/" + parts.imdb + (season > 0 ? "/season/" + season : "") + "/";
-                found.addAll(torrentsFromHtml(fetchSitePage(detailPath), season, episode));
+                StringBuilder path = new StringBuilder("/v1/items/?");
+                if (!parts.imdb.isEmpty()) path.append("imdb_id=").append(encode(parts.imdb));
+                else path.append("tmdb_id=").append(encode(parts.tmdb));
+                path.append("&item_type=tv&page=1&size=100")
+                    .append("&season=").append(season)
+                    .append("&episode=").append(episode);
+                JSONObject page = fetchApi(path.toString(), 1800);
+                JSONArray items = page.optJSONArray("items");
+                if (items == null) items = page.optJSONArray("results");
+                if (items != null) for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
+                    Torrent torrent = torrentFromApi(item, season, episode);
+                    if (torrent != null && isExactEpisode(torrent, season, episode)) found.add(torrent);
+                }
             } catch (IOException ignored) { }
         }
 
-        // Fallback to the indexed API for TMDB IDs or pages with no embedded torrent rows.
-        if (found.isEmpty()) {
+        // Movies and broad series lookups retain the normal detail-page-first behavior.
+        if (found.isEmpty() && !parts.imdb.isEmpty() && !exactEpisode) {
+            try {
+                String detailPath = "/imdb/" + parts.imdb + "/";
+                found.addAll(torrentsFromHtml(fetchSitePage(detailPath), 0, 0));
+            } catch (IOException ignored) { }
+        }
+
+        // Fallback to the season page only after the exact API lookup. Every row must
+        // identify the requested episode by file name, release name, or explicit metadata.
+        if (found.isEmpty() && !parts.imdb.isEmpty()) {
+            try {
+                String detailPath = "/imdb/" + parts.imdb
+                    + (season > 0 ? "/season/" + season : "") + "/";
+                List<Torrent> pageTorrents = torrentsFromHtml(
+                    fetchSitePage(detailPath), season, episode);
+                for (Torrent torrent : pageTorrents) {
+                    if (!exactEpisode || isExactEpisode(torrent, season, episode)) found.add(torrent);
+                }
+            } catch (IOException ignored) { }
+        }
+
+        // TMDB fallback (and generic no-episode lookups) still uses the indexed API.
+        if (found.isEmpty() && !exactEpisode) {
             try {
                 StringBuilder path = new StringBuilder("/v1/items/?");
                 if (!parts.imdb.isEmpty()) path.append("imdb_id=").append(encode(parts.imdb));
@@ -297,7 +338,8 @@ final class BeTorCatalog {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
                     Torrent torrent = torrentFromApi(item, season, episode);
-                    if (torrent != null) found.add(torrent);
+                    if (torrent == null) continue;
+                    if (!exactEpisode || isExactEpisode(torrent, season, episode)) found.add(torrent);
                 }
             } catch (IOException ignored) { }
         }
@@ -327,6 +369,9 @@ final class BeTorCatalog {
         t.hash = hash;
         t.magnet = magnet == null ? "" : magnet;
         t.name = firstNonEmpty(item.optString("torrent_name", ""), item.optString("magnet_dn", ""), hash);
+        t.seasonNumber = firstInt(item, "season_number", "season", "season_num", "torrent_season");
+        t.episodeNumber = firstInt(item, "episode_number", "episode", "episode_num", "torrent_episode");
+        t.hasEpisodeMetadata = t.seasonNumber > 0 && t.episodeNumber > 0;
         t.provider = firstNonEmpty(item.optString("provider_slug", ""), "BeTor");
         t.seeds = item.has("torrent_num_seeds") && !item.isNull("torrent_num_seeds") ? item.optLong("torrent_num_seeds", -1) : -1;
         t.peers = item.has("torrent_num_peers") && !item.isNull("torrent_num_peers") ? item.optLong("torrent_num_peers", -1) : -1;
@@ -352,6 +397,91 @@ final class BeTorCatalog {
         return t;
     }
 
+    private static int firstInt(JSONObject object, String... names) {
+        if (object == null || names == null) return -1;
+        for (String name : names) {
+            if (!object.has(name) || object.isNull(name)) continue;
+            Object value = object.opt(name);
+            try {
+                if (value instanceof Number) return ((Number) value).intValue();
+                return Integer.parseInt(String.valueOf(value).trim());
+            } catch (Exception ignored) { }
+        }
+        return -1;
+    }
+
+    private static final class EpisodeNumber {
+        final int season;
+        final int episode;
+        EpisodeNumber(int season, int episode) {
+            this.season = season;
+            this.episode = episode;
+        }
+    }
+
+    private static EpisodeNumber episodeFromText(String value) {
+        if (value == null || value.isEmpty()) return null;
+        String[] expressions = new String[] {
+            "(?i)(?:^|[^A-Za-z0-9])S0*(\\d{1,2})[ ._-]*E0*(\\d{1,3})(?=$|[^0-9])",
+            "(?i)(?:^|\\D)0*(\\d{1,2})\\s*x\\s*0*(\\d{1,3})(?=$|\\D)",
+            "(?i)season\\s*0*(\\d{1,2})[^\\r\\n]{0,40}?episode\\s*0*(\\d{1,3})"
+        };
+        for (String expression : expressions) {
+            Matcher matcher = Pattern.compile(expression).matcher(value);
+            if (matcher.find()) {
+                try {
+                    return new EpisodeNumber(
+                        Integer.parseInt(matcher.group(1)),
+                        Integer.parseInt(matcher.group(2)));
+                } catch (Exception ignored) { }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isMultiEpisodeRelease(String value) {
+        if (value == null || value.isEmpty()) return false;
+        return Pattern.compile(
+            "(?i)S\\d{1,2}[ ._-]*E\\d{1,3}\\s*[-+]\\s*(?:E\\s*)?0*\\d{1,3}")
+            .matcher(value).find()
+            || Pattern.compile(
+            "(?i)(?:^|\\D)0*\\d{1,2}x0*\\d{1,3}\\s*[-+]\\s*0*\\d{1,3}(?=$|\\D)")
+            .matcher(value).find();
+    }
+
+    private static boolean containsEpisodeMarker(List<String> files) {
+        if (files == null) return false;
+        for (String file : files) if (episodeFromText(file) != null) return true;
+        return false;
+    }
+
+    /** Reject packs and ambiguous torrents rather than letting NexShare pick another episode. */
+    private static boolean isExactEpisode(Torrent torrent, int season, int episode) {
+        if (torrent == null || season <= 0 || episode <= 0) return false;
+
+        int matchingFile = chooseEpisodeFile(torrent.files, season, episode);
+        if (matchingFile >= 0) {
+            torrent.fileIndex = matchingFile;
+            return true;
+        }
+        // If the file list contains episode markers but not this episode, this is a
+        // different episode (or a multi-episode pack), not a safe source for the request.
+        if (containsEpisodeMarker(torrent.files)) return false;
+        if (!torrent.files.isEmpty() && torrent.files.size() > 1) return false;
+
+        if (torrent.hasEpisodeMetadata) {
+            if (torrent.seasonNumber != season || torrent.episodeNumber != episode) return false;
+            if (torrent.files.size() == 1) torrent.fileIndex = 0;
+            return true;
+        }
+
+        if (isMultiEpisodeRelease(torrent.name)) return false;
+        EpisodeNumber release = episodeFromText(torrent.name);
+        if (release == null || release.season != season || release.episode != episode) return false;
+        if (torrent.files.size() == 1) torrent.fileIndex = 0;
+        return true;
+    }
+
     private static List<Torrent> torrentsFromHtml(String html, int season, int episode) {
         List<Torrent> out = new ArrayList<>();
         Matcher matcher = TORRENT_TAG.matcher(html);
@@ -364,6 +494,11 @@ final class BeTorCatalog {
             t.hash = hash;
             t.magnet = magnet;
             t.name = firstNonEmpty(attr(tag, "data-torrent-name"), hash);
+            t.seasonNumber = (int) parseLong(firstNonEmpty(
+                attr(tag, "data-torrent-season"), attr(tag, "data-season")), -1);
+            t.episodeNumber = (int) parseLong(firstNonEmpty(
+                attr(tag, "data-torrent-episode"), attr(tag, "data-episode")), -1);
+            t.hasEpisodeMetadata = t.seasonNumber > 0 && t.episodeNumber > 0;
             t.provider = firstNonEmpty(attr(tag, "data-provider-url"), "BeTor");
             t.seeds = parseLong(attr(tag, "data-torrent-num-seeds"), -1);
             t.peers = parseLong(attr(tag, "data-torrent-num-peers"), -1);
@@ -444,18 +579,15 @@ final class BeTorCatalog {
 
     private static int chooseEpisodeFile(List<String> files, int season, int episode) {
         if (files == null || files.isEmpty() || season <= 0 || episode <= 0) return -1;
-        String s = String.format(Locale.ROOT, "0*%d", season);
-        String e = String.format(Locale.ROOT, "0*%d", episode);
-        Pattern[] patterns = new Pattern[] {
-            Pattern.compile("(?i)s" + s + "[ ._-]*e" + e + "(?:\\D|$)"),
-            Pattern.compile("(?i)(?:^|\\D)" + season + "x" + e + "(?:\\D|$)"),
-            Pattern.compile("(?i)season\\s*" + season + ".*episode\\s*" + episode)
-        };
         for (int i = 0; i < files.size(); i++) {
             String value = files.get(i);
-            for (Pattern pattern : patterns) if (pattern.matcher(value).find()) return i;
+            if (isMultiEpisodeRelease(value)) continue;
+            EpisodeNumber parsed = episodeFromText(value);
+            if (parsed != null && parsed.season == season && parsed.episode == episode) return i;
         }
-        return files.size() == 1 ? 0 : -1;
+        // No "single file means requested episode" fallback: a one-file torrent can
+        // still be mislabeled, and returning index 0 used to select the wrong episode.
+        return -1;
     }
 
     private static String extractHash(String value) {
