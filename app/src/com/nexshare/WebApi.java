@@ -4985,7 +4985,7 @@ public class WebApi implements HttpServer.Handler {
                 String existingId = addonHlsSessionsBySource.get(sourceKey);
                 session = LiveHls.get(existingId);
                 if (session == null || !session.processAlive()) {
-                    session = LiveHls.startAsync(ctx, source, ref);
+                    session = LiveHls.startAddonAsync(ctx, source, ref, false);
                     addonHlsSessionsBySource.put(sourceKey, session.id);
                 }
                 if (addonHlsSessionsBySource.size() > 128) {
@@ -5024,15 +5024,59 @@ public class WebApi implements HttpServer.Handler {
 
         long startupStartedAt = System.currentTimeMillis();
         long startupDeadline = startupStartedAt + 13_500L;
+        // Try keyframe-aligned TS segments first. Older webOS/GStreamer builds can
+        // stall on segments cut in the middle of a GOP, but some long-GOP files need
+        // split_by_time to produce their first segment before Nuvio's startup timeout.
+        long keyframeDeadline = startupStartedAt + 2_600L;
         String playlist = LiveHls.playlistText(session);
         while (playlist == null && session.processAlive()
-                && System.currentTimeMillis() < startupDeadline) {
+                && System.currentTimeMillis() < keyframeDeadline) {
             try { Thread.sleep(150L); }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             }
             playlist = LiveHls.playlistText(session);
+        }
+
+        if (playlist == null && session.processAlive() && !session.splitByTime) {
+            setAddonRequestStage("Tentando fallback HLS para fonte com GOP longo");
+            synchronized (addonHlsSessionsBySource) {
+                String currentId = addonHlsSessionsBySource.get(sourceKey);
+                LiveHls.Session current = LiveHls.get(currentId);
+                if (current != null && current.processAlive() && current != session) {
+                    session = current;
+                }
+                if (session.processAlive() && !session.splitByTime) {
+                    LiveHls.stopForRetry(session.id);
+                    session = LiveHls.startAddonAsync(ctx, source, ref, true);
+                    addonHlsSessionsBySource.put(sourceKey, session.id);
+                    session.notePlaylistRequest();
+                    session.touch();
+                    ref.touch();
+                }
+            }
+            lastAddonHlsSessionId = session.id;
+            playlist = LiveHls.playlistText(session);
+            while (playlist == null && session.processAlive()
+                    && System.currentTimeMillis() < startupDeadline) {
+                try { Thread.sleep(150L); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                playlist = LiveHls.playlistText(session);
+            }
+        } else {
+            while (playlist == null && session.processAlive()
+                    && System.currentTimeMillis() < startupDeadline) {
+                try { Thread.sleep(150L); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                playlist = LiveHls.playlistText(session);
+            }
         }
         lastHlsStartupWaitMs = System.currentTimeMillis() - startupStartedAt;
         if (playlist == null) {
