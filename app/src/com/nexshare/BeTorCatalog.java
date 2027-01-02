@@ -350,9 +350,10 @@ final class BeTorCatalog {
             } catch (IOException ignored) { }
         }
 
-        // Run BeTor's aggregate search even when one provider already has a source.
-        // The cooldown prevents repeated full searches when Nuvio refreshes the title.
-        startSearchAsync(type, parts, season, episode);
+        // Only launch the expensive aggregate scrape when the indexed/detail lookup
+        // has no usable source. Starting it for every title can overload BeTor and
+        // make already-working titles slower without improving this response.
+        if (found.isEmpty()) startSearchAsync(type, parts, season, episode);
 
         Collections.sort(found, new Comparator<Torrent>() {
             @Override public int compare(Torrent a, Torrent b) {
