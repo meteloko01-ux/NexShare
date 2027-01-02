@@ -44,8 +44,8 @@ $version = [regex]::Match($manifest, 'android:versionName="([^"]+)"').Groups[1].
 $appId = 'com.nexshare'
 if ($IsRootFlavor) {
     # Separate package id so both editions can be installed side by side.
-    $appId = 'com.nexshare.root.betorstreams.v1088'
-    $manifest = $manifest.Replace('package="com.nexshare"', 'package="com.nexshare.root.betorstreams.v1088"').Replace('android:label="NexShare"', 'android:label="NexShare Root BeTor Streams 1.10.88"')
+    $appId = 'com.nexshare.root.betorstreams.v1089'
+    $manifest = $manifest.Replace('package="com.nexshare"', 'package="com.nexshare.root.betorstreams.v1089"').Replace('android:label="NexShare"', 'android:label="NexShare Root BeTor Streams 1.10.89"')
 }
 # aapt2 doesn't expand manifest placeholders (a Gradle feature), so do it here.
 $manifest = $manifest.Replace('${applicationId}', $appId)
