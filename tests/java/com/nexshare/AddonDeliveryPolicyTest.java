@@ -69,6 +69,14 @@ public final class AddonDeliveryPolicyTest {
             "resume after client catches up to hysteresis floor");
         check(!HlsBackpressurePolicy.shouldResume(31),
             "keep paused until hysteresis floor is reached");
+        check(HlsBackpressurePolicy.isFullSegmentResponse(200, 4096L, 4096L),
+            "full HTTP 200 segment advances client position");
+        check(HlsBackpressurePolicy.isFullSegmentResponse(206, 4096L, 4096L),
+            "full-range HTTP 206 segment advances client position");
+        check(!HlsBackpressurePolicy.isFullSegmentResponse(206, 1024L, 4096L),
+            "partial HTTP 206 does not advance whole-segment position");
+        check(!HlsBackpressurePolicy.isFullSegmentResponse(499, 4096L, 4096L),
+            "client disconnect does not advance position");
 
         check(TorrentPieceWindowPolicy.frontierBytes(true, 1024L, 960L, 4096L) == 960L,
             "addon window follows FFmpeg read position");

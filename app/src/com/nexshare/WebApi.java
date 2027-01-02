@@ -1134,14 +1134,16 @@ public class WebApi implements HttpServer.Handler {
             raf.seek(start);
             byte[] buffer = new byte[64 * 1024];
             long left = count;
+            long delivered = 0L;
             while (left > 0) {
                 int n = raf.read(buffer, 0, (int) Math.min(buffer.length, left));
                 if (n <= 0) break;
                 output.write(buffer, 0, n);
                 left -= n;
+                delivered += n;
             }
             output.flush();
-            session.noteSegmentResponse(name, responseStatus, count);
+            session.noteSegmentResponse(name, responseStatus, delivered, len);
         } catch (IOException e) {
             session.noteSegmentResponse(name, 499, 0L);
             throw e;

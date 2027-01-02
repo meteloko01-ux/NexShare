@@ -31,4 +31,11 @@ public final class HlsBackpressurePolicy {
     public static boolean shouldResume(int lagSegments) {
         return lagSegments <= RESUME_AT_OR_BELOW;
     }
+
+    /** A segment advances the consumer only after the complete media object was delivered. */
+    public static boolean isFullSegmentResponse(int status, long deliveredBytes, long expectedBytes) {
+        return (status == 200 || status == 206)
+            && expectedBytes > 0L
+            && deliveredBytes == expectedBytes;
+    }
 }

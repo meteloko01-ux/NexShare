@@ -179,11 +179,15 @@ public final class LiveHls {
         }
 
         public void noteSegmentResponse(String name, int status, long bytes) {
+            noteSegmentResponse(name, status, bytes, -1L);
+        }
+
+        public void noteSegmentResponse(String name, int status, long bytes, long expectedSegmentBytes) {
             lastSegmentResponseAt.set(System.currentTimeMillis());
             lastSegmentName = name == null ? "" : name;
             lastSegmentStatus = status;
             lastSegmentBytes.set(Math.max(0L, bytes));
-            if ((status == 200 || status == 206) && bytes > 0L) {
+            if (HlsBackpressurePolicy.isFullSegmentResponse(status, bytes, expectedSegmentBytes)) {
                 updateMaximum(lastSuccessfullyServedSegment, parseSegmentNumber(name));
             }
         }
