@@ -5783,7 +5783,17 @@ function PlaybackCenter(body, win) {
     });
     return [
       panel('Estado nativo do torrent', rows),
-      panel('Amostra das peças iniciais', pieceRows),
+      panel('Peça que libera a próxima leitura', [
+        kv('Índice da peça', pd.frontierPiece == null ? '—' : pd.frontierPiece),
+        kv('Já recebida', pd.frontierPieceHave ? 'Sim' : 'Não'),
+        kv('Prioridade real', pd.frontierPiecePriority || '—'),
+        kv('Peers anunciando', pd.frontierPieceAvailabilityPeers == null ? '—' : pd.frontierPieceAvailabilityPeers),
+        kv('Blocos pedidos / feitos', (pd.frontierPieceBlocksRequested || 0) + ' / ' + (pd.frontierPieceBlocksFinished || 0)),
+        kv('Blocos gravando', pd.frontierPieceBlocksWriting || 0),
+        kv('Conclusões recentes desta peça', pd.pieceEvents && pd.pieceEvents.frontierPieceFinishedRecent || 0),
+        kv('Falhas de hash recentes desta peça', pd.pieceEvents && pd.pieceEvents.frontierPieceHashFailedRecent || 0)
+      ]),
+      panel('Amostra da próxima peça que libera a leitura', pieceRows),
       el('div', { class: 'nxplay-foot', text: 'Peers anunciando uma peça não garantem que estejam enviando seus blocos. A peça só libera a leitura após a verificação final.' })
     ];
   }
@@ -5812,6 +5822,18 @@ function PlaybackCenter(body, win) {
         kv('Último segmento solicitado', r.hlsSessionLastSegmentAt ? new Date(r.hlsSessionLastSegmentAt).toLocaleTimeString() : '—'),
         kv('Bytes do último segmento', fmtSize(r.hlsSessionLastSegmentBytes || 0)),
         kv('Janela anunciada', (r.hlsSessionPlaylistFirstSegment >= 0 ? r.hlsSessionPlaylistFirstSegment : '—') + ' → ' + (r.hlsSessionPlaylistLastSegment >= 0 ? r.hlsSessionPlaylistLastSegment : '—') + ' · ' + (r.hlsSessionPlaylistSegmentCount || 0) + ' segmentos')
+      ]),
+      panel('Freio de avanço entre FFmpeg e TV', [
+        kv('Último segmento gerado', r.hlsSessionHighestGeneratedSegment >= 0 ? r.hlsSessionHighestGeneratedSegment : '—'),
+        kv('Último segmento pedido', r.hlsSessionLastRequestedSegment >= 0 ? r.hlsSessionLastRequestedSegment : '—'),
+        kv('Último segmento entregue', r.hlsSessionLastSuccessfullyServedSegment >= 0
+          ? r.hlsSessionLastSuccessfullyServedSegment : 'Ainda não confirmado'),
+        kv('Distância de produção', (r.hlsSessionSegmentLag || 0) + ' / ' + (r.hlsSessionSegmentLagLimit || 45) + ' segmentos'),
+        kv('Alimentador', r.hlsSessionWaitingForClientSegments
+          ? 'PAUSADO: aguardando a TV consumir' : 'Liberado'),
+        kv('Pausas preventivas', r.hlsSessionBackpressurePauseCount || 0),
+        kv('Última pausa', r.hlsSessionBackpressureLastPauseAt
+          ? new Date(r.hlsSessionBackpressureLastPauseAt).toLocaleTimeString() : '—')
       ]),
       panel('Cliente e playlist', [
         kv('User-Agent', r.lastHlsUserAgent, true),

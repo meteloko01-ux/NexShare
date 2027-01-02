@@ -55,6 +55,20 @@ public final class AddonDeliveryPolicyTest {
             "empty playlist has no compliance sample");
         check(HlsPlaylistDurationPolicy.maxSegmentDurationSeconds("#EXTM3U\n#EXTINF:bad,\n") == 0.0,
             "malformed EXTINF safely ignored");
-        System.out.println("PASS: completed-file and HLS duration policies");
+        check(HlsBackpressurePolicy.segmentLag(399, 293, 280) == 106,
+            "detect producer more than 100 segments ahead");
+        check(HlsBackpressurePolicy.segmentLag(44, -1, 0) == 45,
+            "anchor startup lag to first playlist sequence");
+        check(HlsBackpressurePolicy.segmentLag(20, -1, -1) == 0,
+            "do not enforce before a playlist anchor exists");
+        check(HlsBackpressurePolicy.shouldPause(45),
+            "pause at configured segment lead");
+        check(!HlsBackpressurePolicy.shouldPause(44),
+            "do not pause below segment lead limit");
+        check(HlsBackpressurePolicy.shouldResume(30),
+            "resume after client catches up to hysteresis floor");
+        check(!HlsBackpressurePolicy.shouldResume(31),
+            "keep paused until hysteresis floor is reached");
+        System.out.println("PASS: delivery, playlist duration and HLS backpressure policies");
     }
 }

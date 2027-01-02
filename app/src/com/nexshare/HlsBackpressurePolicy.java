@@ -13,10 +13,6 @@ public final class HlsBackpressurePolicy {
 
     private HlsBackpressurePolicy() { }
 
-    /**
-     * Computes generated segments not yet acknowledged by a successful segment response.
-     * Before the first successful response, anchor to one before the playlist's first entry.
-     */
     public static int segmentLag(int highestGenerated, int lastSuccessfullyServed,
                                  int playlistFirstSegment) {
         if (highestGenerated < 0) return 0;
