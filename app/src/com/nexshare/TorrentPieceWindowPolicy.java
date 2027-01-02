@@ -2,6 +2,9 @@ package com.nexshare;
 
 /** Pure bounds for the add-on torrent piece window. */
 public final class TorrentPieceWindowPolicy {
+    /** Bounded disk write queue, slightly above libtorrent's documented 100 MiB default. */
+    public static final int MAX_QUEUED_DISK_MIB = 128;
+
     private TorrentPieceWindowPolicy() { }
 
     /**
@@ -9,6 +12,16 @@ public final class TorrentPieceWindowPolicy {
      * Ephemeral add-on streams follow FFmpeg's actual input position, never beyond
      * bytes that libtorrent has verified contiguous.
      */
+    /** The selected add-on file remains eligible in the background outside the boosted playback window. */
+    public static boolean keepSelectedFileTailDownloadable(boolean isolatedAddon) {
+        return isolatedAddon;
+    }
+
+    /** Add-on streaming uses rarest-first plus piece priorities; legacy downloads stay sequential. */
+    public static boolean useSequentialDownload(boolean isolatedAddon) {
+        return !isolatedAddon;
+    }
+
     public static long frontierBytes(boolean isolatedAddon, long contiguousBytes,
                                       long playbackReadBytes, long fileSize) {
         long size = Math.max(0L, fileSize);

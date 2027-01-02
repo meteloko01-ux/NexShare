@@ -78,8 +78,18 @@ public final class AddonDeliveryPolicyTest {
         check(!HlsBackpressurePolicy.isFullSegmentResponse(499, 4096L, 4096L),
             "client disconnect does not advance position");
 
+        check(TorrentPieceWindowPolicy.keepSelectedFileTailDownloadable(true),
+            "selected add-on file tail remains downloadable in background");
+        check(!TorrentPieceWindowPolicy.keepSelectedFileTailDownloadable(false),
+            "background tail policy is add-on specific");
+        check(!TorrentPieceWindowPolicy.useSequentialDownload(true),
+            "addon streaming uses priority-based rarest-first instead of global sequential");
+        check(TorrentPieceWindowPolicy.useSequentialDownload(false),
+            "legacy download retains sequential mode");
+        check(TorrentPieceWindowPolicy.MAX_QUEUED_DISK_MIB == 128,
+            "disk queue is raised to bounded 128 MiB");
         check(TorrentPieceWindowPolicy.frontierBytes(true, 1024L, 960L, 4096L) == 960L,
-            "addon window follows FFmpeg read position");
+            "addon playback boost follows FFmpeg read position");
         check(TorrentPieceWindowPolicy.frontierBytes(false, 1024L, 0L, 4096L) == 1024L,
             "normal downloads keep contiguous frontier behavior");
         check(TorrentPieceWindowPolicy.frontierBytes(true, 512L, 900L, 4096L) == 512L,

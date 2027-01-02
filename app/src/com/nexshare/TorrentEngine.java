@@ -46,6 +46,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /** BitTorrent downloads (magnet links and .torrent files) on top of libtorrent4j. */
 public class TorrentEngine {
 
+    public static final int MAX_QUEUED_DISK_MIB = TorrentPieceWindowPolicy.MAX_QUEUED_DISK_MIB;
+    private static final long MIB = 1024L * 1024L;
+
     private final SessionManager session;
     private final File torrentDir;
     // App-private files are deleted by Android when the isolated test APK is uninstalled.
@@ -75,7 +78,9 @@ public class TorrentEngine {
         sp.activeLsdLimit(60);
         sp.connectionsLimit(600);
         sp.maxPeerlistSize(2000);
-        sp.maxQueuedDiskBytes(64 * 1024 * 1024);
+        // The previous 64 MiB cap could pause peer reads while the disk thread caught up.
+        // 128 MiB gives the Android storage layer a larger but still bounded burst queue.
+        sp.maxQueuedDiskBytes((int) (MAX_QUEUED_DISK_MIB * MIB));
         sp.sendBufferWatermark(1024 * 1024);
         sp.setEnableDht(true);
         sp.setEnableLsd(true);
@@ -666,13 +671,16 @@ public class TorrentEngine {
             }
 
             if (stream >= 0 && stream < n) {
-                // Sequential download alone starts at file 0. Avoid setSequentialRange and
-                // setPieceDeadline here: on some libtorrent/Android builds those native
-                // calls abort the whole process on unusual torrents.
-                h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+                // Add-on streaming boosts the current playback pieces below; the rest of the
+                // selected file uses normal rarest-first. Libtorrent documents that global
+                // sequential mode is not ideal for streaming media.
+                if (TorrentPieceWindowPolicy.useSequentialDownload(t.fromAddon && t.ephemeral)) {
+                    h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+                } else {
+                    h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+                }
             } else {
-                // Sequential anyway: downloads happen in file order, so finished files can be
-                // moved to the PC and deleted even when the torrent is bigger than the disk.
+                // Normal whole-torrent/file downloads retain the existing sequential behavior.
                 h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
             }
 
@@ -723,8 +731,9 @@ public class TorrentEngine {
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
 
-            // Bound addon look-ahead by bytes, not a fixed piece count. Piece sizes differ
-            // significantly between torrents. Keep 2..64 pieces to avoid tiny or huge windows.
+            // This is the boosted playback-priority window, not a download cap: the rest of
+            // the selected file remains at DEFAULT priority and continues in the background.
+            // Bound the boosted area by bytes because piece sizes vary.
             int windowPieces = 64;
             if (isolate) {
                 long wanted = (64L * 1024L * 1024L + pieceLength - 1L) / pieceLength;
@@ -769,10 +778,14 @@ public class TorrentEngine {
                         h.piecePriority(piece, Priority.IGNORE);
                     }
                 }
-                // The selected video's pieces start ignored; only the forward window below
-                // is released. This prevents the tail of a multi-GB file filling phone storage.
+                // Keep every piece of the selected media file at normal priority so the
+                // whole selected file can download in the background. The active playback window
+                // below receives TOP_PRIORITY/SIX/FIVE. Other torrent files remain excluded by
+                // the file-level priorities applied in applyPriority().
+                Priority backgroundPriority = TorrentPieceWindowPolicy.keepSelectedFileTailDownloadable(isolate)
+                    ? Priority.DEFAULT : Priority.IGNORE;
                 for (int piece = first; piece <= last; piece++) {
-                    h.piecePriority(piece, Priority.IGNORE);
+                    h.piecePriority(piece, backgroundPriority);
                 }
                 t.addonPieceIsolationFile = file;
                 t.addonPieceIsolationReady = true;
@@ -919,6 +932,15 @@ public class TorrentEngine {
             out.put("contiguousBytes", contiguousBytes);
             out.put("playbackReadBytes", playbackReadBytes);
             out.put("frontierUsesPlaybackReadPosition", t.fromAddon && t.ephemeral);
+            out.put("selectedFileBackgroundDownload",
+                TorrentPieceWindowPolicy.keepSelectedFileTailDownloadable(t.fromAddon && t.ephemeral));
+            out.put("selectedFileTailPriority",
+                t.fromAddon && t.ephemeral ? "DEFAULT" : "file-selection");
+            out.put("sequentialDownloadEnabled",
+                TorrentPieceWindowPolicy.useSequentialDownload(t.fromAddon && t.ephemeral));
+            out.put("diskQueueLimitMiB", MAX_QUEUED_DISK_MIB);
+            out.put("boostedPlaybackWindowBytes",
+                t.fromAddon && t.ephemeral ? 64L * MIB : 0L);
             out.put("playbackFrontierPiece", playbackFrontier);
             out.put("frontierPiece", frontier);
             out.put("frontierPieceComplete", frontier < 0);
