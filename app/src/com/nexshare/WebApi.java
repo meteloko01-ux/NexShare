@@ -4268,6 +4268,13 @@ public class WebApi implements HttpServer.Handler {
             put(out, "torrentSeeds", 0);
         }
         if (hls != null) {
+            double maxHlsSegmentSeconds = LiveHls.maxPlaylistSegmentDurationSeconds(hls);
+            put(out, "hlsTargetDurationSeconds", LiveHls.targetDurationSeconds());
+            put(out, "hlsMaxSegmentDurationSeconds", maxHlsSegmentSeconds);
+            put(out, "hlsTargetDurationMeasured", maxHlsSegmentSeconds > 0.0);
+            put(out, "hlsTargetDurationCompliant",
+                HlsPlaylistDurationPolicy.isTargetDurationCompliant(
+                    maxHlsSegmentSeconds, LiveHls.targetDurationSeconds()));
             put(out, "ffmpegAheadBytes", hls.aheadBytes());
             put(out, "ffmpegAheadLimitBytes", hls.aheadLimitBytes);
             put(out, "ffmpegState", hls.state);
@@ -4292,6 +4299,10 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsSessionPlaylistFirstSegment", hls.lastPlaylistFirstSegment());
             put(out, "hlsSessionPlaylistLastSegment", hls.lastPlaylistLastSegment());
         } else {
+            put(out, "hlsTargetDurationSeconds", LiveHls.targetDurationSeconds());
+            put(out, "hlsMaxSegmentDurationSeconds", 0.0);
+            put(out, "hlsTargetDurationMeasured", false);
+            put(out, "hlsTargetDurationCompliant", false);
             put(out, "ffmpegAheadBytes", 0);
             put(out, "ffmpegAheadLimitBytes", Settings.addonHlsAheadLimitBytes(ctx));
             put(out, "ffmpegState", LiveRemux.lastState());

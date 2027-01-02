@@ -5820,6 +5820,13 @@ function PlaybackCenter(body, win) {
         kv('Primeiro segmento', r.lastHlsPlaylistFirstSegmentUrl, true),
         kv('Última requisição', r.lastHlsRequest),
         kv('Horário', r.lastHlsRequestAt ? new Date(r.lastHlsRequestAt).toLocaleString() : '—')
+      ]),
+      panel('Validação dos tempos HLS', [
+        kv('EXT-X-TARGETDURATION', (r.hlsTargetDurationSeconds || 0) + ' segundos'),
+        kv('Maior EXTINF medido', r.hlsTargetDurationMeasured
+          ? Number(r.hlsMaxSegmentDurationSeconds).toFixed(3) + ' segundos' : 'Sem segmentos para medir'),
+        kv('Conformidade', !r.hlsTargetDurationMeasured ? 'Ainda não medida'
+          : (r.hlsTargetDurationCompliant ? 'Compatível com o target' : 'VIOLAÇÃO: segmento maior que o target'))
       ])
     ];
   }
