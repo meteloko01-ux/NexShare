@@ -44,6 +44,48 @@ final class BeTorCatalog {
     private static final Map<String, Long> SEARCH_STARTED = new ConcurrentHashMap<>();
     private static final Set<String> SEARCH_IN_FLIGHT = ConcurrentHashMap.newKeySet();
 
+    // Source-discovery diagnostics (separate from playback/HLS diagnostics).
+    private static volatile long lastLookupAt;
+    private static volatile long lastLookupDurationMs;
+    private static volatile String lastLookupType = "";
+    private static volatile String lastLookupId = "";
+    private static volatile String lastLookupStatus = "Nenhuma consulta BeTor recebida";
+    private static volatile String lastLookupError = "";
+    private static volatile int lastLookupCount;
+    private static volatile long lastDeepSearchStartedAt;
+    private static volatile long lastDeepSearchFinishedAt;
+    private static volatile String lastDeepSearchTitle = "";
+    private static volatile String lastDeepSearchStatus = "Não iniciada";
+    private static volatile String lastDeepSearchError = "";
+    private static volatile int lastDeepSearchResultCount;
+
+    static JSONObject diagnostics() {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("lastLookupAt", lastLookupAt);
+            out.put("lastLookupDurationMs", lastLookupDurationMs);
+            out.put("lastLookupType", lastLookupType);
+            out.put("lastLookupId", lastLookupId);
+            out.put("lastLookupStatus", lastLookupStatus);
+            out.put("lastLookupError", lastLookupError);
+            out.put("lastLookupCount", lastLookupCount);
+            out.put("deepSearchStartedAt", lastDeepSearchStartedAt);
+            out.put("deepSearchFinishedAt", lastDeepSearchFinishedAt);
+            out.put("deepSearchTitle", lastDeepSearchTitle);
+            out.put("deepSearchStatus", lastDeepSearchStatus);
+            out.put("deepSearchError", lastDeepSearchError);
+            out.put("deepSearchResultCount", lastDeepSearchResultCount);
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private static void recordLookupError(String stage, Exception error) {
+        String message = error == null ? "erro desconhecido" :
+            (error.getMessage() == null ? error.toString() : error.getMessage());
+        String entry = stage + ": " + message;
+        lastLookupError = lastLookupError.isEmpty() ? entry : lastLookupError + " | " + entry;
+    }
+
     private static final Pattern CATALOG_LINK = Pattern.compile(
         "<a\\b[^>]*class\\s*=\\s*['\"][^'\"]*\\bcatalog-item\\b[^'\"]*['\"][^>]*>.*?</a>",
         Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
@@ -269,8 +311,20 @@ final class BeTorCatalog {
     }
 
     static List<Torrent> torrents(String type, String rawId, int season, int episode) throws IOException {
+        final long lookupStarted = System.currentTimeMillis();
+        lastLookupAt = lookupStarted;
+        lastLookupType = type == null ? "" : type;
+        lastLookupId = rawId == null ? "" : rawId;
+        lastLookupStatus = "Consultando índice BeTor";
+        lastLookupError = "";
+        lastLookupCount = 0;
+
         IdParts parts = parseId(rawId);
-        if (parts.imdb.isEmpty() && parts.tmdb.isEmpty()) return Collections.emptyList();
+        if (parts.imdb.isEmpty() && parts.tmdb.isEmpty()) {
+            lastLookupStatus = "ID IMDb/TMDB inválido";
+            lastLookupDurationMs = System.currentTimeMillis() - lookupStarted;
+            return Collections.emptyList();
+        }
         if (season <= 0) season = parts.season;
         if (episode <= 0) episode = parts.episode;
 
@@ -278,8 +332,7 @@ final class BeTorCatalog {
         Set<String> seenHashes = new HashSet<>();
         boolean exactEpisode = "series".equals(type) && season > 0 && episode > 0;
 
-        // For a concrete episode, query BeTor's indexed API using BOTH coordinates.
-        // Every item must still prove that its selected file is this exact episode.
+        // 1) Try the most precise API filter first.
         if (exactEpisode) {
             try {
                 StringBuilder path = new StringBuilder("/v1/items/?");
@@ -299,20 +352,22 @@ final class BeTorCatalog {
                         addTorrentUnique(found, seenHashes, torrent);
                     }
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException e) {
+                recordLookupError("índice exato do episódio", e);
+            }
         } else if (!parts.imdb.isEmpty()) {
-            // Preserve BeTor's detail-page results, but do not let them prevent the
-            // indexed API from contributing sources from its other registered providers.
+            // Preserve HTML detail-page results for movies and whole-series queries.
             try {
                 String detailPath = "/imdb/" + parts.imdb + "/";
                 for (Torrent torrent : torrentsFromHtml(fetchSitePage(detailPath), 0, 0)) {
                     addTorrentUnique(found, seenHashes, torrent);
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException e) {
+                recordLookupError("página de detalhes", e);
+            }
         }
 
-        // The season page is only a fallback for a specific episode whose exact API
-        // lookup returned nothing. Never return a neighbouring episode or a pack.
+        // 2) For an episode, try the season page if the precise index query was empty.
         if (found.isEmpty() && exactEpisode && !parts.imdb.isEmpty()) {
             try {
                 String detailPath = "/imdb/" + parts.imdb + "/season/" + season + "/";
@@ -323,36 +378,50 @@ final class BeTorCatalog {
                         addTorrentUnique(found, seenHashes, torrent);
                     }
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException e) {
+                recordLookupError("página da temporada", e);
+            }
         }
 
-        // Always merge the indexed API with any detail-page results. This is critical:
-        // a Redestorrents result must not suppress indexed results from bludv or the
-        // other providers registered in BeTor.
-        if (!exactEpisode) {
+        // 3) Important fallback: if BeTor's season/episode metadata filter found
+        // nothing, query the whole series and identify the exact file locally.
+        // Some indexed torrents have per-file episode names but incomplete item-level
+        // seasons/episodes metadata, so the precise API filter alone can miss them.
+        if (!exactEpisode || found.isEmpty()) {
             try {
-                StringBuilder path = new StringBuilder("/v1/items/?");
-                if (!parts.imdb.isEmpty()) path.append("imdb_id=").append(encode(parts.imdb));
-                else path.append("tmdb_id=").append(encode(parts.tmdb));
-                path.append("&item_type=").append("series".equals(type) ? "tv" : "movie")
-                    .append("&page=1&size=100");
-                if (season > 0) path.append("&season=").append(season);
-                if (episode > 0) path.append("&episode=").append(episode);
-                JSONObject page = fetchApi(path.toString(), 2500);
-                JSONArray items = page.optJSONArray("items");
-                if (items == null) items = page.optJSONArray("results");
-                if (items != null) for (int i = 0; i < items.length(); i++) {
-                    JSONObject item = items.optJSONObject(i);
-                    if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
-                    Torrent torrent = torrentFromApi(item, season, episode);
-                    if (torrent != null) addTorrentUnique(found, seenHashes, torrent);
+                int maxPages = exactEpisode ? 3 : 1;
+                for (int pageNumber = 1; pageNumber <= maxPages; pageNumber++) {
+                    StringBuilder path = new StringBuilder("/v1/items/?");
+                    if (!parts.imdb.isEmpty()) path.append("imdb_id=").append(encode(parts.imdb));
+                    else path.append("tmdb_id=").append(encode(parts.tmdb));
+                    path.append("&item_type=").append("series".equals(type) ? "tv" : "movie")
+                        .append("&page=").append(pageNumber).append("&size=100");
+                    if (!exactEpisode && season > 0) path.append("&season=").append(season);
+                    if (!exactEpisode && episode > 0) path.append("&episode=").append(episode);
+
+                    JSONObject page = fetchApi(path.toString(), 3500);
+                    JSONArray items = page.optJSONArray("items");
+                    if (items == null) items = page.optJSONArray("results");
+                    if (items == null || items.length() == 0) break;
+
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject item = items.optJSONObject(i);
+                        if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
+                        Torrent torrent = torrentFromApi(item, season, episode);
+                        if (torrent == null) continue;
+                        if (exactEpisode && !isExactEpisode(torrent, season, episode)) continue;
+                        addTorrentUnique(found, seenHashes, torrent);
+                    }
+                    if (items.length() < 100) break;
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException e) {
+                recordLookupError("índice amplo de fallback", e);
+            }
         }
 
-        // Only launch the expensive aggregate scrape when the indexed/detail lookup
-        // has no usable source. Starting it for every title can overload BeTor and
-        // make already-working titles slower without improving this response.
+        // Deep search runs only when all indexed/detail paths are empty. It is
+        // asynchronous because BeTor's scraper can take substantially longer than
+        // a normal Nuvio stream-discovery request.
         if (found.isEmpty()) startSearchAsync(type, parts, season, episode);
 
         Collections.sort(found, new Comparator<Torrent>() {
@@ -362,6 +431,14 @@ final class BeTorCatalog {
                 return Long.compare(b.peers, a.peers);
             }
         });
+
+        lastLookupCount = found.size();
+        lastLookupDurationMs = System.currentTimeMillis() - lookupStarted;
+        if (!found.isEmpty()) {
+            lastLookupStatus = "Fontes encontradas no índice BeTor";
+        } else {
+            lastLookupStatus = "Nenhuma fonte indexada; busca profunda: " + lastDeepSearchStatus;
+        }
         return found;
     }
 
@@ -436,6 +513,41 @@ final class BeTorCatalog {
         }
     }
 
+    private static final class EpisodeRange {
+        final int season;
+        final int firstEpisode;
+        final int lastEpisode;
+        EpisodeRange(int season, int firstEpisode, int lastEpisode) {
+            this.season = season;
+            this.firstEpisode = Math.min(firstEpisode, lastEpisode);
+            this.lastEpisode = Math.max(firstEpisode, lastEpisode);
+        }
+        boolean contains(int wantedSeason, int wantedEpisode) {
+            return season == wantedSeason && wantedEpisode >= firstEpisode
+                && wantedEpisode <= lastEpisode;
+        }
+    }
+
+    private static EpisodeRange episodeRangeFromText(String value) {
+        if (value == null || value.isEmpty()) return null;
+        String[] expressions = new String[] {
+            "(?i)(?:^|[^A-Za-z0-9])S0*(\\d{1,2})[ ._-]*E0*(\\d{1,3})\\s*[-+]\\s*E?0*(\\d{1,3})(?=$|[^0-9])",
+            "(?i)(?:^|\\D)0*(\\d{1,2})\\s*x\\s*0*(\\d{1,3})\\s*[-+]\\s*0*(\\d{1,3})(?=$|\\D)"
+        };
+        for (String expression : expressions) {
+            Matcher matcher = Pattern.compile(expression).matcher(value);
+            if (matcher.find()) {
+                try {
+                    return new EpisodeRange(
+                        Integer.parseInt(matcher.group(1)),
+                        Integer.parseInt(matcher.group(2)),
+                        Integer.parseInt(matcher.group(3)));
+                } catch (Exception ignored) { }
+            }
+        }
+        return null;
+    }
+
     private static EpisodeNumber episodeFromText(String value) {
         if (value == null || value.isEmpty()) return null;
         String[] expressions = new String[] {
@@ -468,7 +580,9 @@ final class BeTorCatalog {
 
     private static boolean containsEpisodeMarker(List<String> files) {
         if (files == null) return false;
-        for (String file : files) if (episodeFromText(file) != null) return true;
+        for (String file : files) {
+            if (episodeFromText(file) != null || episodeRangeFromText(file) != null) return true;
+        }
         return false;
     }
 
@@ -617,22 +731,34 @@ final class BeTorCatalog {
             + (season > 0 ? ":" + season : "") + (episode > 0 ? ":" + episode : "");
         long now = System.currentTimeMillis();
         Long previous = SEARCH_STARTED.get(key);
-        if (previous != null && now - previous < SEARCH_COOLDOWN_MS) return;
-        if (!SEARCH_IN_FLIGHT.add(key)) return;
+        if (previous != null && now - previous < SEARCH_COOLDOWN_MS) {
+            lastDeepSearchStatus = "Aguardando intervalo para nova tentativa";
+            return;
+        }
+        if (!SEARCH_IN_FLIGHT.add(key)) {
+            lastDeepSearchStatus = "Busca profunda já em andamento";
+            return;
+        }
         SEARCH_STARTED.put(key, now);
-        final String itemType = "series".equals(type) ? "tv" : "movie";
-        final String itemId = identity;
+        lastDeepSearchStartedAt = now;
+        lastDeepSearchFinishedAt = 0L;
+        lastDeepSearchTitle = "";
+        lastDeepSearchError = "";
+        lastDeepSearchResultCount = 0;
+        lastDeepSearchStatus = "Resolvendo título";
+
         Thread thread = new Thread(new Runnable() {
             @Override public void run() {
-                String itemTitle = resolveSearchTitle(type, parts);
                 try {
+                    String itemTitle = resolveSearchTitle(type, parts);
+                    lastDeepSearchTitle = itemTitle;
+                    lastDeepSearchStatus = "Consultando todos os provedores BeTor";
                     StringBuilder url = new StringBuilder("/v1/search/?q=").append(encode(itemTitle));
                     if (!parts.imdb.isEmpty()) url.append("&imdb_id=").append(encode(parts.imdb));
                     else url.append("&tmdb_id=").append(encode(parts.tmdb));
-                    // Omitting the provider parameter is intentional: BeTor searches
-                    // every registered provider together (including rede-torrent and
-                    // bludv) and merges the processed results into one response.
-                    url.append("&item_type=").append(itemType)
+                    // Omitting provider is intentional: BeTor runs all registered
+                    // providers together, including Rede Torrent and BLUDV.
+                    url.append("&item_type=").append("series".equals(type) ? "tv" : "movie")
                         .append("&deep=3&scrape_timeout=30&process_raw_item_timeout=30");
                     if (season > 0) url.append("&season=").append(season);
                     if (episode > 0) url.append("&episode=").append(episode);
@@ -640,13 +766,20 @@ final class BeTorCatalog {
                     JSONArray items = response.optJSONArray("items");
                     if (items == null) items = response.optJSONArray("results");
                     int count = items == null ? 0 : items.length();
+                    lastDeepSearchResultCount = count;
+                    lastDeepSearchStatus = count > 0
+                        ? "Busca concluída; resultados indexados, atualize as fontes"
+                        : "Busca concluída sem resultados";
                     android.util.Log.i("NexShare-BeTor",
-                        "Busca conjunta concluída para " + itemId + " (" + itemTitle
+                        "Busca conjunta concluída para " + identity + " (" + itemTitle
                             + "): " + count + " resultado(s) indexado(s).");
                 } catch (Exception e) {
+                    lastDeepSearchError = e.getMessage() == null ? e.toString() : e.getMessage();
+                    lastDeepSearchStatus = "Falha na busca profunda";
                     android.util.Log.w("NexShare-BeTor",
-                        "Falha na busca conjunta para " + itemId + " (" + itemTitle + ")", e);
+                        "Falha na busca conjunta para " + identity, e);
                 } finally {
+                    lastDeepSearchFinishedAt = System.currentTimeMillis();
                     SEARCH_IN_FLIGHT.remove(key);
                 }
             }
@@ -688,9 +821,13 @@ final class BeTorCatalog {
         if (files == null || files.isEmpty() || season <= 0 || episode <= 0) return -1;
         for (int i = 0; i < files.size(); i++) {
             String value = files.get(i);
-            if (isMultiEpisodeRelease(value)) continue;
             EpisodeNumber parsed = episodeFromText(value);
             if (parsed != null && parsed.season == season && parsed.episode == episode) return i;
+            // A single video may intentionally combine adjacent episodes. Accept the
+            // file only when its filename explicitly declares a range covering this
+            // exact episode; do not guess file index 0 from a torrent title alone.
+            EpisodeRange range = episodeRangeFromText(value);
+            if (range != null && range.contains(season, episode)) return i;
         }
         // No "single file means requested episode" fallback: a one-file torrent can
         // still be mislabeled, and returning index 0 used to select the wrong episode.

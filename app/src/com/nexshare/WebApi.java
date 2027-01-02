@@ -112,6 +112,18 @@ public class WebApi implements HttpServer.Handler {
     private volatile String lastAddonRequestStage = "Nenhuma requisição em andamento";
     private volatile boolean lastAddonRequestInFlight;
     private final AtomicLong addonPlayRequests = new AtomicLong();
+    // Source discovery is separate from playback: Nuvio can ask for /stream before
+    // any /play request exists. Keep those lookups visible in the dashboard too.
+    private final AtomicLong betorDiscoveryRequests = new AtomicLong();
+    private volatile long lastBetorDiscoveryAt;
+    private volatile long lastBetorDiscoveryDurationMs;
+    private volatile String lastBetorDiscoveryType = "";
+    private volatile String lastBetorDiscoveryId = "";
+    private volatile String lastBetorDiscoveryStatus = "Nenhuma consulta de fontes BeTor recebida";
+    private volatile String lastBetorDiscoveryError = "";
+    private volatile int lastBetorDiscoveryCandidateCount;
+    private volatile int lastBetorDiscoveryReturnedStreams;
+    private volatile int lastBetorDiscoveryRejectedEpisodeFiles;
     private final AtomicLong addonPlayNuvioRequests = new AtomicLong();
     private final AtomicLong addonPlayGstreamerRequests = new AtomicLong();
     private volatile long lastAddonPlayRequestAt;
@@ -3572,70 +3584,106 @@ public class WebApi implements HttpServer.Handler {
 
     /** Indexed BeTor torrents become ordinary NexShare /play HLS URLs. */
     private void addonBetorStreams(HttpServer.Request req, HttpServer.Response res, String tail, String key) throws IOException {
+        final long discoveryStarted = System.currentTimeMillis();
+        betorDiscoveryRequests.incrementAndGet();
+        lastBetorDiscoveryAt = discoveryStarted;
+        lastBetorDiscoveryDurationMs = 0L;
+        lastBetorDiscoveryType = "";
+        lastBetorDiscoveryId = "";
+        lastBetorDiscoveryStatus = "Validando consulta BeTor";
+        lastBetorDiscoveryError = "";
+        lastBetorDiscoveryCandidateCount = 0;
+        lastBetorDiscoveryReturnedStreams = 0;
+        lastBetorDiscoveryRejectedEpisodeFiles = 0;
+
         String inner = tail.substring("/betor/stream/".length(), tail.length() - ".json".length());
         int slash = inner.indexOf('/');
         String type = slash < 0 ? "" : inner.substring(0, slash);
         String id = slash < 0 ? "" : inner.substring(slash + 1);
+        lastBetorDiscoveryType = type;
+        lastBetorDiscoveryId = id;
         res.header("Access-Control-Allow-Origin", "*");
-        if ((!type.equals("movie") && !type.equals("series"))
-                || !id.matches("(?i)^(?:tt[0-9]+(?::[0-9]+(?::[0-9]+)?)?|tmdb:[0-9]+(?::[0-9]+(?::[0-9]+)?)?)$")) {
-            res.json(200, "{\"streams\":[]}");
-            return;
-        }
-        int season = 0, episode = 0;
-        String[] idParts = id.split(":");
-        if (idParts.length > 1) {
-            try { season = Integer.parseInt(idParts[1]); } catch (Exception ignored) { }
-        }
-        if (idParts.length > 2) {
-            try { episode = Integer.parseInt(idParts[2]); } catch (Exception ignored) { }
-        }
 
         JSONArray out = new JSONArray();
+        int candidateCount = 0;
+        int rejectedEpisodeFiles = 0;
         try {
-            List<BeTorCatalog.Torrent> torrents = BeTorCatalog.torrents(type, id, season, episode);
-            String base = addonBase(req);
-            int max = Settings.addonMaxStreams(ctx);
-            for (int i = 0; i < torrents.size() && out.length() < max; i++) {
-                BeTorCatalog.Torrent torrent = torrents.get(i);
-                if (torrent == null || torrent.hash == null || torrent.hash.isEmpty()) continue;
-                // Never let the generic best-file selector choose a different episode.
-                if ("series".equals(type) && season > 0 && episode > 0 && torrent.fileIndex < 0) continue;
-                JSONObject stream = new JSONObject();
-                put(stream, "name", "BeTor • " + torrent.provider);
-                StringBuilder title = new StringBuilder(torrent.name == null ? "Torrent" : torrent.name);
-                title.append("\nSeeds: ").append(torrent.seeds < 0 ? "?" : String.valueOf(torrent.seeds));
-                title.append(" • Peers: ").append(torrent.peers < 0 ? "?" : String.valueOf(torrent.peers));
-                if (torrent.languages != null && !torrent.languages.isEmpty()) title.append(" • ").append(torrent.languages);
-                if (torrent.size > 0) title.append(" • ").append(addonFormatBytes(torrent.size));
-                title.append("\n▶ reproduzir pelo NexShare");
-                put(stream, "title", title.toString());
-
-                StringBuilder url = new StringBuilder(base).append("/addon/").append(key)
-                    .append("/play/index.m3u8?h=").append(torrent.hash)
-                    .append("&probe=").append(encodeQuery(newAddonProbeToken()));
-                if (torrent.fileIndex >= 0) url.append("&i=").append(torrent.fileIndex);
-                List<String> trackers = torrent.trackers;
-                if (trackers == null || trackers.isEmpty()) trackers = addonTrackerUrls(null);
-                StringBuilder joinedTrackers = new StringBuilder();
-                for (String tracker : trackers) {
-                    if (tracker == null || tracker.isEmpty()) continue;
-                    if (joinedTrackers.length() > 0) joinedTrackers.append('|');
-                    joinedTrackers.append(tracker);
+            if ((!type.equals("movie") && !type.equals("series"))
+                    || !id.matches("(?i)^(?:tt[0-9]+(?::[0-9]+(?::[0-9]+)?)?|tmdb:[0-9]+(?::[0-9]+(?::[0-9]+)?)?)$")) {
+                lastBetorDiscoveryStatus = "Tipo ou ID IMDb/TMDB inválido recebido do Nuvio";
+            } else {
+                int season = 0, episode = 0;
+                String[] idParts = id.split(":");
+                if (idParts.length > 1) {
+                    try { season = Integer.parseInt(idParts[1]); } catch (Exception ignored) { }
                 }
-                if (joinedTrackers.length() > 0) url.append("&tr=").append(encodeQuery(joinedTrackers.toString()));
-                put(stream, "url", url.toString());
+                if (idParts.length > 2) {
+                    try { episode = Integer.parseInt(idParts[2]); } catch (Exception ignored) { }
+                }
 
-                JSONObject hints = new JSONObject();
-                put(hints, "notWebReady", false);
-                if (torrent.name != null && !torrent.name.isEmpty()) put(hints, "filename", torrent.name);
-                if (torrent.size > 0) put(hints, "videoSize", torrent.size);
-                put(stream, "behaviorHints", hints);
-                out.put(stream);
+                List<BeTorCatalog.Torrent> torrents = BeTorCatalog.torrents(type, id, season, episode);
+                candidateCount = torrents.size();
+                String base = addonBase(req);
+                int max = Settings.addonMaxStreams(ctx);
+                for (int i = 0; i < torrents.size() && out.length() < max; i++) {
+                    BeTorCatalog.Torrent torrent = torrents.get(i);
+                    if (torrent == null || torrent.hash == null || torrent.hash.isEmpty()) continue;
+                    // Never let the generic best-file selector choose a different episode.
+                    if ("series".equals(type) && season > 0 && episode > 0 && torrent.fileIndex < 0) {
+                        rejectedEpisodeFiles++;
+                        continue;
+                    }
+                    JSONObject stream = new JSONObject();
+                    put(stream, "name", "BeTor • " + torrent.provider);
+                    StringBuilder title = new StringBuilder(torrent.name == null ? "Torrent" : torrent.name);
+                    title.append("\\nSeeds: ").append(torrent.seeds < 0 ? "?" : String.valueOf(torrent.seeds));
+                    title.append(" • Peers: ").append(torrent.peers < 0 ? "?" : String.valueOf(torrent.peers));
+                    if (torrent.languages != null && !torrent.languages.isEmpty()) title.append(" • ").append(torrent.languages);
+                    if (torrent.size > 0) title.append(" • ").append(addonFormatBytes(torrent.size));
+                    title.append("\\n▶ reproduzir pelo NexShare");
+                    put(stream, "title", title.toString());
+
+                    StringBuilder url = new StringBuilder(base).append("/addon/").append(key)
+                        .append("/play/index.m3u8?h=").append(torrent.hash)
+                        .append("&probe=").append(encodeQuery(newAddonProbeToken()));
+                    if (torrent.fileIndex >= 0) url.append("&i=").append(torrent.fileIndex);
+                    List<String> trackers = torrent.trackers;
+                    if (trackers == null || trackers.isEmpty()) trackers = addonTrackerUrls(null);
+                    StringBuilder joinedTrackers = new StringBuilder();
+                    for (String tracker : trackers) {
+                        if (tracker == null || tracker.isEmpty()) continue;
+                        if (joinedTrackers.length() > 0) joinedTrackers.append('|');
+                        joinedTrackers.append(tracker);
+                    }
+                    if (joinedTrackers.length() > 0) url.append("&tr=").append(encodeQuery(joinedTrackers.toString()));
+                    put(stream, "url", url.toString());
+
+                    JSONObject hints = new JSONObject();
+                    put(hints, "notWebReady", false);
+                    if (torrent.name != null && !torrent.name.isEmpty()) put(hints, "filename", torrent.name);
+                    if (torrent.size > 0) put(hints, "videoSize", torrent.size);
+                    put(stream, "behaviorHints", hints);
+                    out.put(stream);
+                }
+                if (out.length() > 0) {
+                    lastBetorDiscoveryStatus = "Fontes BeTor devolvidas ao Nuvio";
+                } else if (candidateCount > 0 && rejectedEpisodeFiles > 0) {
+                    lastBetorDiscoveryStatus = "Torrents encontrados, mas descartados porque o arquivo do episódio não foi confirmado";
+                } else {
+                    lastBetorDiscoveryStatus = "BeTor consultado, mas nenhum torrent indexado compatível foi encontrado";
+                }
             }
         } catch (Exception e) {
+            lastBetorDiscoveryError = e.getMessage() == null ? e.toString() : e.getMessage();
+            lastBetorDiscoveryStatus = "Falha ao consultar BeTor";
             android.util.Log.w("NexShare-BeTor", "Falha ao consultar fontes para " + id, e);
+        } finally {
+            lastBetorDiscoveryCandidateCount = candidateCount;
+            lastBetorDiscoveryRejectedEpisodeFiles = rejectedEpisodeFiles;
+            lastBetorDiscoveryReturnedStreams = out.length();
+            lastBetorDiscoveryDurationMs = System.currentTimeMillis() - discoveryStarted;
         }
+
         JSONObject result = new JSONObject();
         put(result, "streams", out);
         res.header("Cache-Control", "no-store");
@@ -4093,6 +4141,17 @@ public class WebApi implements HttpServer.Handler {
         put(out, "probeRequests", addonProbeRequests.get());
         put(out, "lastProbeAt", lastAddonProbeAt);
         put(out, "addonPlayRequests", addonPlayRequests.get());
+        put(out, "betorDiscoveryRequests", betorDiscoveryRequests.get());
+        put(out, "lastBetorDiscoveryAt", lastBetorDiscoveryAt);
+        put(out, "lastBetorDiscoveryDurationMs", lastBetorDiscoveryDurationMs);
+        put(out, "lastBetorDiscoveryType", lastBetorDiscoveryType);
+        put(out, "lastBetorDiscoveryId", lastBetorDiscoveryId);
+        put(out, "lastBetorDiscoveryStatus", lastBetorDiscoveryStatus);
+        put(out, "lastBetorDiscoveryError", lastBetorDiscoveryError);
+        put(out, "lastBetorDiscoveryCandidateCount", lastBetorDiscoveryCandidateCount);
+        put(out, "lastBetorDiscoveryReturnedStreams", lastBetorDiscoveryReturnedStreams);
+        put(out, "lastBetorDiscoveryRejectedEpisodeFiles", lastBetorDiscoveryRejectedEpisodeFiles);
+        put(out, "betorCatalogDiagnostics", BeTorCatalog.diagnostics());
         put(out, "addonPlayNuvioRequests", addonPlayNuvioRequests.get());
         put(out, "addonPlayGstreamerRequests", addonPlayGstreamerRequests.get());
         put(out, "lastAddonPlayRequestAt", lastAddonPlayRequestAt);
