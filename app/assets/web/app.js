@@ -5766,13 +5766,18 @@ function PlaybackCenter(body, win) {
        kv('Âncora da janela do torrent', pd.playbackFrontierPiece == null ? '—' : '#' + pd.playbackFrontierPiece),
        kv('Download do arquivo em segundo plano', pd.selectedFileBackgroundDownload ? 'Ativado · arquivo inteiro' : 'Não aplicável'),
        kv('Prioridade da cauda do arquivo', pd.selectedFileTailPriority || '—'),
-       kv('Modo do torrent', pd.sequentialModeInitialized
-         ? (pd.sequentialDownloadEnabled ? 'Sequencial · preenchendo continuidade' : 'Rarest-first · baixando restante')
-         : 'Aguardando metadados'),
-       kv('Reserva contínua à frente', fmtSize(pd.contiguousAheadBytes || 0)),
-       kv('Trocas de estratégia', pd.sequentialModeSwitchCount || 0),
-       kv('Volta ao sequencial em', fmtSize(pd.sequentialResumeAheadBytes || 0)),
-       kv('Libera rarest-first em', fmtSize(pd.rarestFirstStartAheadBytes || 0)),
+       kv('Seletor do torrent', pd.piecePickerMode || 'Aguardando metadados'),
+       kv('Peças com prazo urgente', (pd.pieceDeadlineCount || 0) + ' / 4'),
+       kv('Faixa de prazos', pd.pieceDeadlineStart >= 0
+         ? '#' + pd.pieceDeadlineStart + ' → #' + pd.pieceDeadlineEnd : 'Nenhuma'),
+       kv('Aplicações de prazo', pd.pieceDeadlineApplyCount || 0),
+       kv('Última aplicação', pd.pieceDeadlineLastAt
+         ? new Date(pd.pieceDeadlineLastAt).toLocaleTimeString() : '—'),
+       kv('Agendamento urgente', pd.pieceDeadlinesDisabled
+         ? 'Desativado: ' + (pd.pieceDeadlineLastError || 'falha JNI')
+         : (pd.pieceDeadlineLastError || 'Ativo')),
+       kv('Prazo inicial / intervalo', (pd.pieceDeadlineFirstMs || 0) + ' / '
+         + (pd.pieceDeadlineStepMs || 0) + ' ms'),
        kv('Fila máxima de gravação', (pd.diskQueueLimitMiB || 0) + ' MiB'),
        kv('Janela com prioridade extra', fmtSize(pd.boostedPlaybackWindowBytes || 0)),
        kv('Estratégia de prioridade', pd.priorityStrategy),
