@@ -3496,14 +3496,6 @@ public class WebApi implements HttpServer.Handler {
             addonBetorManifest(res);
             return true;
         }
-        if (tail.startsWith("/betor/catalog/") && tail.endsWith(".json")) {
-            addonBetorCatalog(req, res, tail);
-            return true;
-        }
-        if (tail.startsWith("/betor/meta/") && tail.endsWith(".json")) {
-            addonBetorMeta(req, res, tail);
-            return true;
-        }
         if (tail.startsWith("/betor/stream/") && tail.endsWith(".json")) {
             addonBetorStreams(req, res, tail, key);
             return true;
@@ -3556,125 +3548,26 @@ public class WebApi implements HttpServer.Handler {
         return String.format(Locale.ROOT, "%.1f %s", amount, units[unit]);
     }
 
-    /** Separate Stremio manifest so BeTor never changes the existing CineBiel addon. */
+    /** Source-only BeTor addon: does not publish catalogs or metadata. */
     private void addonBetorManifest(HttpServer.Response res) throws IOException {
         JSONObject m = new JSONObject();
-        put(m, "id", "com.nexshare.betor");
-        put(m, "version", "1.0.0");
-        put(m, "name", "NexShare BeTor");
-        put(m, "description", "Catálogo BeTor no Nuvio. As fontes já indexadas são consultadas pelo NexShare; o torrent só começa ao tocar em uma fonte.");
+        put(m, "id", "com.nexshare.betor.streams");
+        put(m, "version", "1.1.0");
+        put(m, "name", "NexShare BeTor • Fontes");
+        put(m, "description", "Somente fontes BeTor para filmes e episódios dos seus catálogos atuais. Não adiciona catálogos nem metadados.");
         JSONArray types = new JSONArray().put("movie").put("series");
-        JSONArray prefixes = new JSONArray().put("tt");
+        JSONArray prefixes = new JSONArray().put("tt").put("tmdb:");
         put(m, "types", types);
-        JSONArray resources = new JSONArray();
-        JSONObject catalogResource = new JSONObject();
-        put(catalogResource, "name", "catalog");
-        put(catalogResource, "types", types);
-        put(catalogResource, "idPrefixes", prefixes);
-        resources.put(catalogResource);
-        JSONObject metaResource = new JSONObject();
-        put(metaResource, "name", "meta");
-        put(metaResource, "types", types);
-        put(metaResource, "idPrefixes", prefixes);
-        resources.put(metaResource);
+        put(m, "idPrefixes", prefixes);
         JSONObject streamResource = new JSONObject();
         put(streamResource, "name", "stream");
         put(streamResource, "types", types);
         put(streamResource, "idPrefixes", prefixes);
-        resources.put(streamResource);
-        put(m, "resources", resources);
-
-        JSONArray catalogs = new JSONArray();
-        JSONObject movies = new JSONObject();
-        put(movies, "type", "movie");
-        put(movies, "id", "betor-movies");
-        put(movies, "name", "BeTor • Filmes");
-        JSONArray movieExtra = new JSONArray();
-        movieExtra.put(addonBetorExtra("search"));
-        movieExtra.put(addonBetorExtra("skip"));
-        put(movies, "extra", movieExtra);
-        catalogs.put(movies);
-        JSONObject series = new JSONObject();
-        put(series, "type", "series");
-        put(series, "id", "betor-series");
-        put(series, "name", "BeTor • Séries");
-        JSONArray seriesExtra = new JSONArray();
-        seriesExtra.put(addonBetorExtra("search"));
-        seriesExtra.put(addonBetorExtra("skip"));
-        put(series, "extra", seriesExtra);
-        catalogs.put(series);
-        put(m, "catalogs", catalogs);
+        put(m, "resources", new JSONArray().put(streamResource));
+        put(m, "catalogs", new JSONArray());
         res.header("Access-Control-Allow-Origin", "*");
         res.header("Cache-Control", "no-store");
         res.json(200, m.toString());
-    }
-
-    private JSONObject addonBetorExtra(String name) {
-        JSONObject extra = new JSONObject();
-        put(extra, "name", name);
-        put(extra, "isRequired", false);
-        return extra;
-    }
-
-    /** Static BeTor pages provide titles and posters; this path does not scrape torrent sites. */
-    private void addonBetorCatalog(HttpServer.Request req, HttpServer.Response res, String tail) throws IOException {
-        String inner = tail.substring("/betor/catalog/".length(), tail.length() - ".json".length());
-        String[] parts = inner.split("/");
-        String type = parts.length > 0 ? parts[0] : "";
-        if (!"movie".equals(type) && !"series".equals(type)) {
-            res.json(200, "{\"metas\":[]}");
-            return;
-        }
-        String search = req.param("search");
-        int skip = 0;
-        try { skip = Integer.parseInt(req.param("skip")); } catch (Exception ignored) { }
-        for (int i = 2; i < parts.length; i++) {
-            String segment = parts[i];
-            if (segment.startsWith("search=")) search = segment.substring(7);
-            else if (segment.startsWith("skip=")) {
-                try { skip = Integer.parseInt(segment.substring(5)); } catch (Exception ignored) { }
-            }
-        }
-        if (search != null) {
-            try { search = java.net.URLDecoder.decode(search, "UTF-8"); } catch (Exception ignored) { }
-        }
-        try {
-            JSONArray metas = BeTorCatalog.catalog(type, search, skip);
-            JSONObject out = new JSONObject();
-            put(out, "metas", metas);
-            res.header("Access-Control-Allow-Origin", "*");
-            res.header("Cache-Control", "public, max-age=60");
-            res.json(200, out.toString());
-        } catch (Exception e) {
-            JSONObject out = new JSONObject();
-            put(out, "metas", new JSONArray());
-            put(out, "error", "Catálogo BeTor temporariamente indisponível");
-            res.header("Access-Control-Allow-Origin", "*");
-            res.json(200, out.toString());
-        }
-    }
-
-    private void addonBetorMeta(HttpServer.Request req, HttpServer.Response res, String tail) throws IOException {
-        String inner = tail.substring("/betor/meta/".length(), tail.length() - ".json".length());
-        String[] parts = inner.split("/");
-        String type = parts.length > 0 ? parts[0] : "movie";
-        String id = parts.length > 1 ? parts[1] : "";
-        if (!"movie".equals(type) && !"series".equals(type)) type = "movie";
-        try {
-            JSONObject out = new JSONObject();
-            put(out, "meta", BeTorCatalog.meta(type, id));
-            res.header("Access-Control-Allow-Origin", "*");
-            res.json(200, out.toString());
-        } catch (Exception e) {
-            JSONObject meta = new JSONObject();
-            put(meta, "id", id);
-            put(meta, "type", type);
-            put(meta, "name", id);
-            JSONObject out = new JSONObject();
-            put(out, "meta", meta);
-            res.header("Access-Control-Allow-Origin", "*");
-            res.json(200, out.toString());
-        }
     }
 
     /** Indexed BeTor torrents become ordinary NexShare /play HLS URLs. */
@@ -3684,7 +3577,8 @@ public class WebApi implements HttpServer.Handler {
         String type = slash < 0 ? "" : inner.substring(0, slash);
         String id = slash < 0 ? "" : inner.substring(slash + 1);
         res.header("Access-Control-Allow-Origin", "*");
-        if ((!type.equals("movie") && !type.equals("series")) || !id.matches("(?i)^tt[0-9]+(?::[0-9]+(?::[0-9]+)?)?$")) {
+        if ((!type.equals("movie") && !type.equals("series"))
+                || !id.matches("(?i)^(?:tt[0-9]+(?::[0-9]+(?::[0-9]+)?)?|tmdb:[0-9]+(?::[0-9]+(?::[0-9]+)?)?)$")) {
             res.json(200, "{\"streams\":[]}");
             return;
         }
@@ -3738,7 +3632,7 @@ public class WebApi implements HttpServer.Handler {
                 out.put(stream);
             }
         } catch (Exception e) {
-            // A failed index lookup must not create a fake playable URL; Nuvio should show no source.
+            android.util.Log.w("NexShare-BeTor", "Falha ao consultar fontes para " + id, e);
         }
         JSONObject result = new JSONObject();
         put(result, "streams", out);

@@ -140,7 +140,7 @@ final class BeTorCatalog {
 
         String body;
         try {
-            body = fetchText(SITE + safePath, 4500, 6500, MAX_HTML_BYTES, "text/html,application/xhtml+xml");
+            body = fetchText(SITE + safePath, 1300, 2200, MAX_HTML_BYTES, "text/html,application/xhtml+xml");
             PAGE_CACHE.put(safePath, new PageEntry(body));
             if (PAGE_CACHE.size() > 120) {
                 for (Map.Entry<String, PageEntry> entry : PAGE_CACHE.entrySet()) {
@@ -156,7 +156,7 @@ final class BeTorCatalog {
     }
 
     private static JSONObject fetchApi(String path, int readTimeout) throws IOException {
-        String body = fetchText(API + path, 3500, readTimeout, MAX_JSON_BYTES, "application/json");
+        String body = fetchText(API + path, 1300, readTimeout, MAX_JSON_BYTES, "application/json");
         try {
             return new JSONObject(body);
         } catch (Exception e) {
@@ -267,36 +267,41 @@ final class BeTorCatalog {
 
     static List<Torrent> torrents(String type, String rawId, int season, int episode) throws IOException {
         IdParts parts = parseId(rawId);
-        if (parts.imdb.isEmpty()) return Collections.emptyList();
+        if (parts.imdb.isEmpty() && parts.tmdb.isEmpty()) return Collections.emptyList();
         if (season <= 0) season = parts.season;
         if (episode <= 0) episode = parts.episode;
-
-        StringBuilder path = new StringBuilder("/v1/items/?imdb_id=").append(encode(parts.imdb))
-            .append("&item_type=").append("series".equals(type) ? "tv" : "movie")
-            .append("&page=1&size=100");
-        if (season > 0) path.append("&season=").append(season);
-        if (episode > 0) path.append("&episode=").append(episode);
-
         List<Torrent> found = new ArrayList<>();
-        IOException apiError = null;
-        try {
-            JSONObject page = fetchApi(path.toString(), 4500);
-            JSONArray items = page.optJSONArray("items");
-            if (items == null) items = page.optJSONArray("results");
-            if (items != null) {
-                for (int i = 0; i < items.length(); i++) {
+
+        // The BeTor detail page already embeds the public magnets; use it first for IMDb IDs.
+        if (!parts.imdb.isEmpty()) {
+            try {
+                String detailPath = "/imdb/" + parts.imdb + (season > 0 ? "/season/" + season : "") + "/";
+                found.addAll(torrentsFromHtml(fetchSitePage(detailPath), season, episode));
+            } catch (IOException ignored) { }
+        }
+
+        // Fallback to the indexed API for TMDB IDs or pages with no embedded torrent rows.
+        if (found.isEmpty()) {
+            try {
+                StringBuilder path = new StringBuilder("/v1/items/?");
+                if (!parts.imdb.isEmpty()) path.append("imdb_id=").append(encode(parts.imdb));
+                else path.append("tmdb_id=").append(encode(parts.tmdb));
+                path.append("&item_type=").append("series".equals(type) ? "tv" : "movie")
+                    .append("&page=1&size=100");
+                if (season > 0) path.append("&season=").append(season);
+                if (episode > 0) path.append("&episode=").append(episode);
+                JSONObject page = fetchApi(path.toString(), 1800);
+                JSONArray items = page.optJSONArray("items");
+                if (items == null) items = page.optJSONArray("results");
+                if (items != null) for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
                     Torrent torrent = torrentFromApi(item, season, episode);
                     if (torrent != null) found.add(torrent);
                 }
-            }
-        } catch (IOException e) {
-            apiError = e;
+            } catch (IOException ignored) { }
         }
 
-        // Never wait for a second page scrape in Nuvio's stream request.
-        // Empty indexed results trigger the live search asynchronously below.
         Collections.sort(found, new Comparator<Torrent>() {
             @Override public int compare(Torrent a, Torrent b) {
                 int seedCompare = Long.compare(b.seeds, a.seeds);
@@ -304,8 +309,7 @@ final class BeTorCatalog {
                 return Long.compare(b.peers, a.peers);
             }
         });
-
-        if (found.isEmpty()) startSearchAsync(type, parts.imdb, season, episode);
+        if (found.isEmpty()) startSearchAsync(type, parts, season, episode);
         return found;
     }
 
@@ -376,26 +380,26 @@ final class BeTorCatalog {
         return out;
     }
 
-    private static void startSearchAsync(String type, String imdb, int season, int episode) {
-        String key = ("series".equals(type) ? "tv:" : "movie:") + imdb
+    private static void startSearchAsync(String type, IdParts parts, int season, int episode) {
+        String identity = !parts.imdb.isEmpty() ? "imdb:" + parts.imdb : "tmdb:" + parts.tmdb;
+        String key = ("series".equals(type) ? "tv:" : "movie:") + identity
             + (season > 0 ? ":" + season : "") + (episode > 0 ? ":" + episode : "");
         long now = System.currentTimeMillis();
         Long previous = SEARCH_STARTED.get(key);
         if (previous != null && now - previous < SEARCH_COOLDOWN_MS) return;
         if (!SEARCH_IN_FLIGHT.add(key)) return;
         SEARCH_STARTED.put(key, now);
-
-        String title = titleFromCache(imdb);
-        if (title.isEmpty()) title = imdb;
-        final String queryTitle = title;
+        String title = !parts.imdb.isEmpty() ? titleFromCache(parts.imdb) : "";
+        if (title.isEmpty()) title = !parts.imdb.isEmpty() ? parts.imdb : parts.tmdb;
+        final String itemTitle = title;
         final String itemType = "series".equals(type) ? "tv" : "movie";
         Thread thread = new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    StringBuilder url = new StringBuilder("/v1/search/?q=").append(encode(queryTitle))
-                        .append("&imdb_id=").append(encode(imdb))
-                        .append("&item_type=").append(itemType)
-                        .append("&deep=2&scrape_timeout=30&process_raw_item_timeout=30");
+                    StringBuilder url = new StringBuilder("/v1/search/?q=").append(encode(itemTitle));
+                    if (!parts.imdb.isEmpty()) url.append("&imdb_id=").append(encode(parts.imdb));
+                    else url.append("&tmdb_id=").append(encode(parts.tmdb));
+                    url.append("&item_type=").append(itemType).append("&deep=2&scrape_timeout=30&process_raw_item_timeout=30");
                     if (season > 0) url.append("&season=").append(season);
                     if (episode > 0) url.append("&episode=").append(episode);
                     fetchApi(url.toString(), 35000);
@@ -411,6 +415,7 @@ final class BeTorCatalog {
 
     private static final class IdParts {
         String imdb = "";
+        String tmdb = "";
         int season;
         int episode;
     }
@@ -420,8 +425,18 @@ final class BeTorCatalog {
         if (raw == null) return out;
         String id = raw.trim().replace('/', ':');
         String[] parts = id.split(":");
-        if (parts.length == 0 || !parts[0].matches("(?i)^tt[0-9]+$")) return out;
-        out.imdb = parts[0].toLowerCase(Locale.ROOT);
+        if (parts.length == 0) return out;
+        if (parts[0].matches("(?i)^tt[0-9]+$")) {
+            out.imdb = parts[0].toLowerCase(Locale.ROOT);
+        } else if (parts[0].equalsIgnoreCase("tmdb")
+                && parts.length > 1 && parts[1].matches("^[0-9]+$")) {
+            out.tmdb = parts[1];
+            if (parts.length > 2) out.season = (int) parseLong(parts[2], 0);
+            if (parts.length > 3) out.episode = (int) parseLong(parts[3], 0);
+            return out;
+        } else {
+            return out;
+        }
         if (parts.length > 1) out.season = (int) parseLong(parts[1], 0);
         if (parts.length > 2) out.episode = (int) parseLong(parts[2], 0);
         return out;
