@@ -26,6 +26,11 @@ public final class AddonDeliveryPolicy {
             && diskLength == expectedLength;
     }
 
+    /** Reserve two source slots so a verified direct URI never removes its HLS fallback. */
+    public static boolean shouldEmitDirectVariant(boolean directReady, int remainingSlots) {
+        return directReady && remainingSlots >= 2;
+    }
+
     public static boolean shouldAdvertiseDirect(String fileName,
                                                  int fileIndex,
                                                  boolean torrentComplete,

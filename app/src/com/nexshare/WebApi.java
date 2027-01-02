@@ -3644,9 +3644,11 @@ public class WebApi implements HttpServer.Handler {
                         continue;
                     }
                     boolean directReady = addonCompletedOriginalAvailable(torrent.hash, torrent.fileIndex);
-                    int variants = directReady && (max - out.length()) >= 2 ? 2 : 1;
+                    int remainingSlots = max - out.length();
+                    boolean offerDirect = AddonDeliveryPolicy.shouldEmitDirectVariant(directReady, remainingSlots);
+                    int variants = offerDirect ? 2 : 1;
                     for (int variant = 0; variant < variants && out.length() < max; variant++) {
-                        boolean direct = directReady && variant == 0;
+                        boolean direct = offerDirect && variant == 0;
                         JSONObject stream = new JSONObject();
                         put(stream, "name", "BeTor • " + torrent.provider
                             + (direct ? " • Original" : (directReady ? " • HLS compatibilidade" : "")));
@@ -3940,9 +3942,11 @@ public class WebApi implements HttpServer.Handler {
 
                         int fidx = st.optInt("fileIdx", -1);
                         boolean directReady = addonCompletedOriginalAvailable(hash, fidx);
-                        int variants = directReady && (maxStreams - out.length()) >= 2 ? 2 : 1;
+                        int remainingSlots = maxStreams - out.length();
+                        boolean offerDirect = AddonDeliveryPolicy.shouldEmitDirectVariant(directReady, remainingSlots);
+                        int variants = offerDirect ? 2 : 1;
                         for (int variant = 0; variant < variants && out.length() < maxStreams; variant++) {
-                            boolean direct = directReady && variant == 0;
+                            boolean direct = offerDirect && variant == 0;
                             JSONObject candidate = new JSONObject(o.toString());
                             String candidateName = st.optString("name", "NexShare");
                             if (direct) candidateName += " • Original";
