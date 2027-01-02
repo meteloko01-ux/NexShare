@@ -19,7 +19,8 @@ public final class HlsBackpressurePolicy {
         int anchor = lastSuccessfullyServed >= 0
             ? lastSuccessfullyServed
             : (playlistFirstSegment >= 0 ? playlistFirstSegment - 1 : -1);
-        if (anchor < 0) return 0;
+        if (lastSuccessfullyServed < 0 && playlistFirstSegment < 0) return 0;
+        // -1 is a valid anchor before segment 000000 at the beginning of a fresh playlist.
         return Math.max(0, highestGenerated - anchor);
     }
 

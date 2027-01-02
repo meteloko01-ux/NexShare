@@ -183,7 +183,7 @@ public final class LiveHls {
             lastSegmentName = name == null ? "" : name;
             lastSegmentStatus = status;
             lastSegmentBytes.set(Math.max(0L, bytes));
-            if (status == 200 && bytes > 0L) {
+            if ((status == 200 || status == 206) && bytes > 0L) {
                 updateMaximum(lastSuccessfullyServedSegment, parseSegmentNumber(name));
             }
         }
