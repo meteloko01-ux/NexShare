@@ -34,7 +34,7 @@ public final class LiveHls {
     private static final long SOURCE_WAIT_MS = 120_000L;
     /** Limit how much addon HLS video FFmpeg can generate beyond what the TV consumed. */
     public static final long DEFAULT_ADDON_AHEAD_LIMIT_BYTES = 128L * 1024L * 1024L;
-    private static final int TARGET_DURATION = 3;
+    private static final int TARGET_DURATION = HlsPlaylistDurationPolicy.TARGET_DURATION_SECONDS;
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
     private static final AtomicInteger STARTING = new AtomicInteger();
     private static File root;
@@ -442,6 +442,26 @@ public final class LiveHls {
     }
 
     /** Returns the live playlist with a stable target duration, or null before output exists. */
+    public static int targetDurationSeconds() { return TARGET_DURATION; }
+
+    /** Maximum actual EXTINF duration currently present in the generated playlist. */
+    public static double maxPlaylistSegmentDurationSeconds(Session session) {
+        if (session == null || session.playlist == null || !session.playlist.isFile()) return 0.0;
+        try (FileInputStream in = new FileInputStream(session.playlist)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                if (out.size() + n > (1 << 20)) break;
+                out.write(buffer, 0, n);
+            }
+            return HlsPlaylistDurationPolicy.maxSegmentDurationSeconds(
+                new String(out.toByteArray(), StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return 0.0;
+        }
+    }
+
     public static String playlistText(Session session) {
         if (session == null || !playlistReady(session.dir)) return null;
         try (FileInputStream in = new FileInputStream(session.playlist)) {
