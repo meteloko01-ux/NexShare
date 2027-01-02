@@ -597,11 +597,11 @@ final class BeTorCatalog {
         if (previous != null && now - previous < SEARCH_COOLDOWN_MS) return;
         if (!SEARCH_IN_FLIGHT.add(key)) return;
         SEARCH_STARTED.put(key, now);
-        final String itemTitle = resolveSearchTitle(type, parts);
         final String itemType = "series".equals(type) ? "tv" : "movie";
         final String itemId = identity;
         Thread thread = new Thread(new Runnable() {
             @Override public void run() {
+                String itemTitle = resolveSearchTitle(type, parts);
                 try {
                     StringBuilder url = new StringBuilder("/v1/search/?q=").append(encode(itemTitle));
                     if (!parts.imdb.isEmpty()) url.append("&imdb_id=").append(encode(parts.imdb));
