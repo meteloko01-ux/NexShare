@@ -5762,7 +5762,9 @@ function PlaybackCenter(body, win) {
       kv('Download / velocidade', fmtSize(r.fileBytes || 0) + ' · ' + fmtRate(t && t.speed)),
       kv('Peers / seeds', (t && t.peers || 0) + ' / ' + (t && t.seeds || 0)),
       kv('Bytes contínuos', fmtSize(r.contiguousBytes || 0)),
-      kv('Estratégia de prioridade', pd.priorityStrategy),
+      kv('FFmpeg já leu', fmtSize(pd.playbackReadBytes || 0)),
+       kv('Âncora da janela do torrent', pd.playbackFrontierPiece == null ? '—' : '#' + pd.playbackFrontierPiece),
+       kv('Estratégia de prioridade', pd.priorityStrategy),
       kv('Primeira peça', '#' + (pd.firstPiece == null ? '—' : pd.firstPiece) + ' · ' + (pd.firstPieceHave ? 'completa' : 'incompleta')),
       kv('Prioridade nativa', pd.firstPiecePriority),
       kv('Disponibilidade', pd.firstPieceAvailabilityPeers),
@@ -5783,8 +5785,9 @@ function PlaybackCenter(body, win) {
     });
     return [
       panel('Estado nativo do torrent', rows),
-      panel('Peça que libera a próxima leitura', [
-        kv('Índice da peça', pd.frontierPiece == null ? '—' : pd.frontierPiece),
+      panel('Próxima peça ainda necessária ao FFmpeg', [
+        kv('Índice da peça faltante', pd.frontierPiece == null ? '—' : pd.frontierPiece),
+        kv('Âncora de agendamento', pd.playbackFrontierPiece == null ? '—' : pd.playbackFrontierPiece),
         kv('Já recebida', pd.frontierPieceHave ? 'Sim' : 'Não'),
         kv('Prioridade real', pd.frontierPiecePriority || '—'),
         kv('Peers anunciando', pd.frontierPieceAvailabilityPeers == null ? '—' : pd.frontierPieceAvailabilityPeers),
