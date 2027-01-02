@@ -717,9 +717,8 @@ public class TorrentEngine {
             // For add-on streams, advance the bounded torrent window only as FFmpeg consumes
             // verified input. Downloaded-contiguous bytes alone must not move it forward while
             // the HLS client has stopped consuming media.
-            long schedulingPosition = isolate
-                ? Math.min(contiguous, Math.max(0L, t.addonPlaybackReadBytes))
-                : contiguous;
+            long schedulingPosition = TorrentPieceWindowPolicy.frontierBytes(
+                isolate, contiguous, t.addonPlaybackReadBytes, size);
             long absoluteFrontier = Math.min(fileOffset + schedulingPosition, fileOffset + size - 1);
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
@@ -877,9 +876,8 @@ public class TorrentEngine {
             long fileOffset = fs.fileOffset(file);
             long fileSize = fs.fileSize(file);
             long contiguousBytes = Math.min(fileContiguous(t, file), fileSize);
-            long playbackReadBytes = t.fromAddon && t.ephemeral
-                ? Math.min(contiguousBytes, Math.max(0L, t.addonPlaybackReadBytes))
-                : contiguousBytes;
+            long playbackReadBytes = TorrentPieceWindowPolicy.frontierBytes(
+                t.fromAddon && t.ephemeral, contiguousBytes, t.addonPlaybackReadBytes, fileSize);
             int frontier = -1;
             if (playbackReadBytes < fileSize && pieceLength > 0) {
                 long absoluteFrontier = fileOffset + playbackReadBytes;

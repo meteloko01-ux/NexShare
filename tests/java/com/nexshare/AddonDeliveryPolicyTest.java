@@ -69,6 +69,17 @@ public final class AddonDeliveryPolicyTest {
             "resume after client catches up to hysteresis floor");
         check(!HlsBackpressurePolicy.shouldResume(31),
             "keep paused until hysteresis floor is reached");
-        System.out.println("PASS: delivery, playlist duration and HLS backpressure policies");
+
+        check(TorrentPieceWindowPolicy.frontierBytes(true, 1024L, 960L, 4096L) == 960L,
+            "addon window follows FFmpeg read position");
+        check(TorrentPieceWindowPolicy.frontierBytes(false, 1024L, 0L, 4096L) == 1024L,
+            "normal downloads keep contiguous frontier behavior");
+        check(TorrentPieceWindowPolicy.frontierBytes(true, 512L, 900L, 4096L) == 512L,
+            "playback pointer cannot exceed verified contiguous data");
+        check(TorrentPieceWindowPolicy.frontierBytes(true, 512L, 900L, 400L) == 400L,
+            "playback pointer and contiguous bytes stay within file size");
+        check(TorrentPieceWindowPolicy.frontierBytes(true, 512L, -10L, 4096L) == 0L,
+            "negative playback position is clamped");
+        System.out.println("PASS: delivery, HLS backpressure and torrent window policies");
     }
 }

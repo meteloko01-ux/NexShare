@@ -11,8 +11,9 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Policy = Join-Path $Repo 'app/src/com/nexshare/AddonDeliveryPolicy.java'
 $HlsPolicy = Join-Path $Repo 'app/src/com/nexshare/HlsPlaylistDurationPolicy.java'
 $BackpressurePolicy = Join-Path $Repo 'app/src/com/nexshare/HlsBackpressurePolicy.java'
+$TorrentWindowPolicy = Join-Path $Repo 'app/src/com/nexshare/TorrentPieceWindowPolicy.java'
 $Test = Join-Path $PSScriptRoot 'java/com/nexshare/AddonDeliveryPolicyTest.java'
-& $Javac -encoding UTF-8 -Xlint:all -Werror -d $Out $Policy $HlsPolicy $BackpressurePolicy $Test
+& $Javac -encoding UTF-8 -Xlint:all -Werror -d $Out $Policy $HlsPolicy $BackpressurePolicy $TorrentWindowPolicy $Test
 if ($LASTEXITCODE -ne 0) { throw 'Addon delivery policy test compilation failed.' }
 & $Java -cp $Out com.nexshare.AddonDeliveryPolicyTest
 if ($LASTEXITCODE -ne 0) { throw 'Addon delivery policy tests failed.' }
