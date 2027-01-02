@@ -7,11 +7,6 @@ public final class TorrentPieceWindowPolicy {
 
     private TorrentPieceWindowPolicy() { }
 
-    /**
-     * Normal downloads continue to follow contiguous download progress.
-     * Ephemeral add-on streams follow FFmpeg's actual input position, never beyond
-     * bytes that libtorrent has verified contiguous.
-     */
     /** The selected add-on file remains eligible in the background outside the boosted playback window. */
     public static boolean keepSelectedFileTailDownloadable(boolean isolatedAddon) {
         return isolatedAddon;
@@ -22,6 +17,15 @@ public final class TorrentPieceWindowPolicy {
         return !isolatedAddon;
     }
 
+    /** The interior sentinel follows the same base priority as the selected-file tail. */
+    public static boolean sentinelShouldBeDefault(boolean isolatedAddon) {
+        return keepSelectedFileTailDownloadable(isolatedAddon);
+    }
+
+    /**
+     * Normal downloads follow contiguous download progress. Ephemeral add-on streams follow
+     * FFmpeg's actual input position, never beyond bytes that libtorrent verified contiguous.
+     */
     public static long frontierBytes(boolean isolatedAddon, long contiguousBytes,
                                       long playbackReadBytes, long fileSize) {
         long size = Math.max(0L, fileSize);

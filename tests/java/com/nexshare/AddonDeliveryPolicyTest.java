@@ -86,6 +86,10 @@ public final class AddonDeliveryPolicyTest {
             "addon streaming uses priority-based rarest-first instead of global sequential");
         check(TorrentPieceWindowPolicy.useSequentialDownload(false),
             "legacy download retains sequential mode");
+        check(TorrentPieceWindowPolicy.sentinelShouldBeDefault(true),
+            "interior selected-file sentinel expects background DEFAULT priority");
+        check(!TorrentPieceWindowPolicy.sentinelShouldBeDefault(false),
+            "non-addon sentinel does not use add-on background rule");
         check(TorrentPieceWindowPolicy.MAX_QUEUED_DISK_MIB == 128,
             "disk queue is raised to bounded 128 MiB");
         check(TorrentPieceWindowPolicy.frontierBytes(true, 1024L, 960L, 4096L) == 960L,

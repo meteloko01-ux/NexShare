@@ -744,11 +744,10 @@ public class TorrentEngine {
             boolean needsIsolation = isolate && (!t.addonPieceIsolationReady
                 || t.addonPieceIsolationDirty || t.addonPieceIsolationFile != file);
 
-            // Use an interior piece as the isolation sentinel. The final piece of a file
-            // can overlap the next file in a multi-file torrent, so its effective priority
-            // is not a reliable signal that this file's isolation was reset. Using that
-            // boundary as the sentinel could re-ignore/re-prioritize thousands of pieces
-            // every 700 ms while the first piece is downloading.
+            // Use an interior piece immediately after the boosted window as the sentinel.
+            // It must retain the selected-file background priority (DEFAULT) while other
+            // torrent files stay ignored. The final file piece can overlap the next file,
+            // so it is not a reliable sentinel.
             int isolationSentinelPiece = end + 1;
             boolean hasIsolationSentinel = isolate && isolationSentinelPiece < last;
             Priority isolationSentinelPriority = hasIsolationSentinel
@@ -758,8 +757,10 @@ public class TorrentEngine {
             t.addonPieceIsolationSentinelPriority = hasIsolationSentinel
                 ? String.valueOf(isolationSentinelPriority) : "not_available";
             boolean unexpectedIsolationReset = false;
+            Priority expectedSentinelPriority = TorrentPieceWindowPolicy.keepSelectedFileTailDownloadable(isolate)
+                ? Priority.DEFAULT : Priority.IGNORE;
             if (isolate && !needsIsolation && hasIsolationSentinel
-                    && isolationSentinelPriority != Priority.IGNORE) {
+                    && isolationSentinelPriority != expectedSentinelPriority) {
                 needsIsolation = true;
                 unexpectedIsolationReset = true;
             }
