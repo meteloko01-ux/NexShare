@@ -71,6 +71,13 @@ public final class LiveHls {
             new ConcurrentHashMap<String, Boolean>());
         private final AtomicLong generatedBytesTotal = new AtomicLong();
         private final AtomicInteger generatedSegmentsTotal = new AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger highestGeneratedSegment = new java.util.concurrent.atomic.AtomicInteger(-1);
+        private final java.util.concurrent.atomic.AtomicInteger lastRequestedSegment = new java.util.concurrent.atomic.AtomicInteger(-1);
+        private final java.util.concurrent.atomic.AtomicInteger lastSuccessfullyServedSegment = new java.util.concurrent.atomic.AtomicInteger(-1);
+        private volatile int currentSegmentLag;
+        private volatile boolean waitingForClientSegments;
+        private volatile int segmentBackpressurePauseCount;
+        private volatile long segmentBackpressureLastPauseAt;
         private final StringBuilder tail = new StringBuilder();
         private final AtomicInteger playlistRequests = new AtomicInteger();
         private final AtomicInteger segmentRequests = new AtomicInteger();
@@ -139,7 +146,31 @@ public final class LiveHls {
             lastPlaylistSegmentCount = count;
         }
 
+        private static int parseSegmentNumber(String name) {
+            if (name == null || !name.startsWith("seg") || !name.endsWith(".ts")) return -1;
+            int end = name.length() - 3;
+            if (end <= 3) return -1;
+            int value = 0;
+            for (int i = 3; i < end; i++) {
+                char c = name.charAt(i);
+                if (c < '0' || c > '9') return -1;
+                value = value * 10 + (c - '0');
+            }
+            return value;
+        }
+
+        private static void updateMaximum(java.util.concurrent.atomic.AtomicInteger target, int value) {
+            if (value < 0) return;
+            int previous;
+            do {
+                previous = target.get();
+                if (value <= previous) return;
+            } while (!target.compareAndSet(previous, value));
+        }
+
         public void noteSegmentRequest(String name) {
+            int number = parseSegmentNumber(name);
+            if (number >= 0) lastRequestedSegment.set(number);
             segmentRequests.incrementAndGet();
             lastSegmentAt.set(System.currentTimeMillis());
             lastSegmentName = name == null ? "" : name;
@@ -152,6 +183,9 @@ public final class LiveHls {
             lastSegmentName = name == null ? "" : name;
             lastSegmentStatus = status;
             lastSegmentBytes.set(Math.max(0L, bytes));
+            if (status == 200 && bytes > 0L) {
+                updateMaximum(lastSuccessfullyServedSegment, parseSegmentNumber(name));
+            }
         }
 
         public int playlistRequests() { return playlistRequests.get(); }
@@ -165,6 +199,37 @@ public final class LiveHls {
         public int lastPlaylistSegmentCount() { return lastPlaylistSegmentCount; }
         public String lastSegmentName() { return lastSegmentName; }
         public int lastSegmentStatus() { return lastSegmentStatus; }
+        public int highestGeneratedSegmentNumber() {
+            accountGeneratedSegments();
+            return highestGeneratedSegment.get();
+        }
+        public int lastRequestedSegmentNumber() { return lastRequestedSegment.get(); }
+        public int lastSuccessfullyServedSegmentNumber() { return lastSuccessfullyServedSegment.get(); }
+        public int segmentLag() {
+            accountGeneratedSegments();
+            int lag = HlsBackpressurePolicy.segmentLag(highestGeneratedSegment.get(),
+                lastSuccessfullyServedSegment.get(), lastPlaylistFirstSegment);
+            currentSegmentLag = lag;
+            return lag;
+        }
+        public int segmentLagLimit() { return HlsBackpressurePolicy.MAX_SEGMENTS_AHEAD; }
+        public boolean waitingForClientSegments() { return waitingForClientSegments; }
+        public int segmentBackpressurePauseCount() { return segmentBackpressurePauseCount; }
+        public long segmentBackpressureLastPauseAt() { return segmentBackpressureLastPauseAt; }
+
+        /** Update the hysteretic segment-based backpressure state. Called by the FFmpeg feeder. */
+        public boolean updateClientBackpressure() {
+            int lag = segmentLag();
+            if (!waitingForClientSegments && HlsBackpressurePolicy.shouldPause(lag)) {
+                waitingForClientSegments = true;
+                segmentBackpressurePauseCount++;
+                segmentBackpressureLastPauseAt = System.currentTimeMillis();
+            } else if (waitingForClientSegments && HlsBackpressurePolicy.shouldResume(lag)) {
+                waitingForClientSegments = false;
+            }
+            return waitingForClientSegments;
+        }
+
         public long inputBytes() { return inputBytes.get(); }
         public long httpBytesSent() { return httpBytes.get(); }
         void addInputBytes(long n) { if (n > 0) inputBytes.addAndGet(n); }
@@ -180,6 +245,7 @@ public final class LiveHls {
                 String name = file.getName();
                 // FFmpeg writes *.ts.tmp and atomically renames it to *.ts on completion.
                 if (!file.isFile() || !name.endsWith(".ts")) continue;
+                updateMaximum(highestGeneratedSegment, parseSegmentNumber(name));
                 if (!accountedSegments.add(name)) continue;
                 long len = file.length();
                 if (len > 0) {
@@ -670,6 +736,7 @@ public final class LiveHls {
             long pos = 0;
             long aheadCached = 0;
             long nextAheadCheck = 0;
+            boolean waitingForClientSegments = false;
             byte[] buffer = new byte[64 * 1024];
             while (!Thread.currentThread().isInterrupted() && !session.closed
                     && process.isAlive() && pos < size) {
@@ -684,7 +751,21 @@ public final class LiveHls {
                         session.aheadLimitBytes = Math.max(64L * 1024L * 1024L,
                             Settings.addonHlsAheadLimitBytes(ctx));
                         aheadCached = totalAddonAheadBytes();
+                        waitingForClientSegments = session.updateClientBackpressure();
                         nextAheadCheck = now + 500L;
+                    }
+                    if (waitingForClientSegments) {
+                        int lag = session.segmentLag();
+                        session.state = "FFmpeg aguardando a TV consumir segmentos ("
+                            + lag + "/" + HlsBackpressurePolicy.MAX_SEGMENTS_AHEAD
+                            + " segmentos à frente; janela preservada)";
+                        try { Thread.sleep(120L); }
+                        catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        nextAheadCheck = 0;
+                        continue;
                     }
                     if (aheadCached >= session.aheadLimitBytes) {
                         session.state = "FFmpeg aguardando a TV consumir HLS (buffer total "
