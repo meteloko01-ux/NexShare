@@ -58,6 +58,8 @@ public class DownloadManager {
         public volatile boolean awaitingSelection;
         /** Last real player request for a temporary addon-owned torrent. */
         public volatile long addonLastAccess;
+        /** Position already read from the torrent source and written into FFmpeg's input pipe. */
+        public volatile long addonPlaybackReadBytes;
         /** Per-piece isolation is used only for temporary addon playback, never normal downloads. */
         public volatile boolean addonPieceIsolationReady;
         public volatile boolean addonPieceIsolationDirty;
@@ -105,6 +107,7 @@ public class DownloadManager {
                     o.put("pieceIsolationSentinelPiece", addonPieceIsolationSentinelPiece);
                     o.put("pieceIsolationSentinelPriority", addonPieceIsolationSentinelPriority);
                     o.put("pieceIsolationLastResetAt", addonPieceIsolationLastResetAt);
+                    o.put("playbackReadBytes", addonPlaybackReadBytes);
                 }
                 if (awaitingSelection) o.put("awaitingSelection", true);
                 if (selected != null) {
@@ -368,6 +371,22 @@ public class DownloadManager {
 
         public long size() {
             return size;
+        }
+
+        /** Reset only when a new FFmpeg input session is created for this file. */
+        public void resetPlaybackReadBytes() {
+            if (task.fromAddon && task.ephemeral) task.addonPlaybackReadBytes = 0L;
+        }
+
+        /** Publish the number of verified source bytes already fed into FFmpeg. */
+        public void setPlaybackReadBytes(long bytes) {
+            if (!task.fromAddon || !task.ephemeral) return;
+            long bounded = Math.max(0L, Math.min(size, bytes));
+            if (bounded > task.addonPlaybackReadBytes) task.addonPlaybackReadBytes = bounded;
+        }
+
+        public long playbackReadBytes() {
+            return task.fromAddon && task.ephemeral ? task.addonPlaybackReadBytes : 0L;
         }
 
         /** Refreshes the lease only while an actual player request is using the stream. */

@@ -714,7 +714,13 @@ public class TorrentEngine {
             boolean isolate = t.fromAddon && t.ephemeral;
             long fileOffset = fs.fileOffset(file);
             long contiguous = Math.min(fileContiguous(t, file), size);
-            long absoluteFrontier = Math.min(fileOffset + contiguous, fileOffset + size - 1);
+            // For add-on streams, advance the bounded torrent window only as FFmpeg consumes
+            // verified input. Downloaded-contiguous bytes alone must not move it forward while
+            // the HLS client has stopped consuming media.
+            long schedulingPosition = isolate
+                ? Math.min(contiguous, Math.max(0L, t.addonPlaybackReadBytes))
+                : contiguous;
+            long absoluteFrontier = Math.min(fileOffset + schedulingPosition, fileOffset + size - 1);
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
 
@@ -871,9 +877,12 @@ public class TorrentEngine {
             long fileOffset = fs.fileOffset(file);
             long fileSize = fs.fileSize(file);
             long contiguousBytes = Math.min(fileContiguous(t, file), fileSize);
+            long playbackReadBytes = t.fromAddon && t.ephemeral
+                ? Math.min(contiguousBytes, Math.max(0L, t.addonPlaybackReadBytes))
+                : contiguousBytes;
             int frontier = -1;
-            if (contiguousBytes < fileSize && pieceLength > 0) {
-                long absoluteFrontier = fileOffset + contiguousBytes;
+            if (playbackReadBytes < fileSize && pieceLength > 0) {
+                long absoluteFrontier = fileOffset + playbackReadBytes;
                 frontier = (int) Math.max(first, Math.min((long) last, absoluteFrontier / pieceLength));
             }
 
@@ -903,6 +912,8 @@ public class TorrentEngine {
 
             out.put("fileIndex", file);
             out.put("contiguousBytes", contiguousBytes);
+            out.put("playbackReadBytes", playbackReadBytes);
+            out.put("frontierUsesPlaybackReadPosition", t.fromAddon && t.ephemeral);
             out.put("frontierPiece", frontier);
             out.put("frontierPieceComplete", frontier < 0);
             out.put("frontierPieceHave", frontier < 0 || h.havePiece(frontier));

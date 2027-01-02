@@ -734,6 +734,7 @@ public final class LiveHls {
         try (RandomAccessFile raf = new RandomAccessFile(source, "r");
              OutputStream input = process.getOutputStream()) {
             long pos = 0;
+            if (ref != null && ref.isAddonEphemeral()) ref.resetPlaybackReadBytes();
             long aheadCached = 0;
             long nextAheadCheck = 0;
             boolean waitingForClientSegments = false;
@@ -812,6 +813,7 @@ public final class LiveHls {
                 input.flush();
                 session.addInputBytes(read);
                 pos += read;
+                if (ref != null && ref.isAddonEphemeral()) ref.setPlaybackReadBytes(pos);
                 session.state = "FFmpeg recebeu " + session.inputBytes() + " bytes contíguos";
             }
         } catch (Exception e) {
