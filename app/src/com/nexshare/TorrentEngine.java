@@ -671,15 +671,10 @@ public class TorrentEngine {
             }
 
             if (stream >= 0 && stream < n) {
-                // Start selected-file streaming sequentially to establish a contiguous prefix.
-                // prioritizeStreamingWindow() switches to rarest-first only after a large,
-                // measured contiguous reserve is safely ahead of FFmpeg.
+                // Add-on streaming uses rarest-first for the selected file's background.
+                // The urgent frontier is handled with time-critical piece deadlines below.
                 if (TorrentPieceWindowPolicy.useSequentialDownload(t.fromAddon && t.ephemeral)) {
                     h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
-                    if (t.fromAddon && t.ephemeral) {
-                        t.addonSequentialModeInitialized = true;
-                        t.addonSequentialModeEnabled = true;
-                    }
                 } else {
                     h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
                 }
@@ -704,24 +699,6 @@ public class TorrentEngine {
         } catch (Throwable ignored) { }
     }
 
-    /** Toggle the add-on torrent picker only when the continuous playback reserve crosses a threshold. */
-    private static void updateAddonSequentialMode(DownloadManager.Task t, TorrentHandle h,
-                                                   long contiguousAheadBytes) {
-        if (t == null || h == null) return;
-        boolean current = !t.addonSequentialModeInitialized || t.addonSequentialModeEnabled;
-        boolean desired = TorrentPieceWindowPolicy.shouldUseSequentialDownload(
-            true, current, contiguousAheadBytes);
-        t.addonContiguousAheadBytes = Math.max(0L, contiguousAheadBytes);
-        if (!t.addonSequentialModeInitialized || current != desired) {
-            if (desired) h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
-            else h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
-            t.addonSequentialModeEnabled = desired;
-            t.addonSequentialModeInitialized = true;
-            t.addonSequentialModeSwitchCount++;
-            t.addonSequentialModeLastChangeAt = System.currentTimeMillis();
-        }
-    }
-
     /**
      * Prioritize a bounded window beginning at the first missing piece of the selected file.
      * Libtorrent's file-level priority applies equally to every piece in that file; assigning
@@ -744,15 +721,9 @@ public class TorrentEngine {
             boolean isolate = t.fromAddon && t.ephemeral;
             long fileOffset = fs.fileOffset(file);
             long contiguous = Math.min(fileContiguous(t, file), size);
-            long playbackRead = Math.min(contiguous, Math.max(0L, t.addonPlaybackReadBytes));
-            long contiguousAhead = Math.max(0L, contiguous - playbackRead);
-            if (isolate) {
-                updateAddonSequentialMode(t, h, contiguousAhead);
-            }
-            // Keep the playback-priority window tied to bytes FFmpeg actually consumed.
-            // The remainder of the selected file remains downloadable at DEFAULT priority.
-            long schedulingPosition = TorrentPieceWindowPolicy.frontierBytes(
-                isolate, contiguous, playbackRead, size);
+            // The picker window begins at the next missing, hash-verified contiguous byte.
+            // FFmpeg's pipe position can lag slightly and must not prioritize old pieces again.
+            long schedulingPosition = contiguous;
             long absoluteFrontier = Math.min(fileOffset + schedulingPosition, fileOffset + size - 1);
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
@@ -826,8 +797,6 @@ public class TorrentEngine {
             if (isolate) {
                 // Keep one exact frontier piece at 7, the next two at 6, the next three at 5,
                 // and the remainder at normal priority as a bounded throughput buffer.
-                // Avoid native piece deadlines here: this libtorrent4j build previously
-                // crashed on deadline/range calls for unusual torrents.
                 for (int piece = frontier; piece <= end; piece++) {
                     if (h.havePiece(piece)) continue;
                     int distance = piece - frontier;
@@ -856,9 +825,10 @@ public class TorrentEngine {
                 t.addonPieceWindowPieces = end - frontier + 1;
                 t.addonPieceWindowBytes = Math.min(size,
                     (long) t.addonPieceWindowPieces * (long) pieceLength);
+                applyAddonPieceDeadlines(t, h, ti, file, first, last, frontier);
+            } else {
+                clearAddonPieceDeadlines(t, h, ti);
             }
-            // Avoid setPieceDeadline/setSequentialRange: those native calls were unstable
-            // with the bundled libtorrent4j 2.1.0-39 build.
         } catch (Throwable ignored) {
             // A priority update must never take down the torrent engine.
         }
@@ -870,6 +840,78 @@ public class TorrentEngine {
      * on the Task. Availability counts connected peers that advertise each piece; seeders
      * are not represented by libtorrent's pieceAvailability() metric.
      */
+    /**
+     * Clear only the previous four-piece deadline range. All indices are checked against
+     * current metadata before crossing the libtorrent JNI boundary.
+     */
+    private static void clearAddonPieceDeadlines(DownloadManager.Task t, TorrentHandle h, TorrentInfo ti) {
+        if (t == null || h == null || ti == null) return;
+        int oldStart = t.addonDeadlineStart;
+        int oldEnd = t.addonDeadlineEnd;
+        if (oldStart >= 0 && oldEnd >= oldStart) {
+            int safeEnd = Math.min(oldEnd, ti.numPieces() - 1);
+            for (int piece = Math.max(0, oldStart); piece <= safeEnd; piece++) {
+                try { h.resetPieceDeadline(piece); }
+                catch (Throwable ex) {
+                    t.addonDeadlineLastError = "reset piece " + piece + ": " + ex.getClass().getSimpleName();
+                }
+            }
+        }
+        t.addonDeadlineFile = NO_STREAM;
+        t.addonDeadlineStart = -1;
+        t.addonDeadlineEnd = -1;
+        t.addonDeadlineCount = 0;
+    }
+
+    /**
+     * Schedule only the next four missing pieces as time-critical. Deadlines are relative
+     * milliseconds (3, 6, 9 and 12 seconds). The rest of the selected file remains rarest-first.
+     * Called only when the frontier changes, so deadlines are not repeatedly pushed out by
+     * the 700 ms maintenance loop.
+     */
+    private static void applyAddonPieceDeadlines(DownloadManager.Task t, TorrentHandle h,
+            TorrentInfo ti, int file, int firstPiece, int lastFilePiece, int frontier) {
+        if (t == null || h == null || ti == null || t.addonDeadlinesDisabled) return;
+        int torrentPieceCount = ti.numPieces();
+        if (!h.isValid() || torrentPieceCount <= 0 || firstPiece < 0
+                || lastFilePiece < firstPiece || frontier < firstPiece
+                || frontier > lastFilePiece || frontier >= torrentPieceCount) return;
+
+        int rangeEnd = TorrentStreamingDeadlinePolicy.deadlineRangeEnd(
+            frontier, lastFilePiece, torrentPieceCount);
+        if (rangeEnd < frontier) return;
+        if (t.addonDeadlineFile == file && t.addonDeadlineStart == frontier
+                && t.addonDeadlineEnd == rangeEnd) return;
+
+        clearAddonPieceDeadlines(t, h, ti);
+        int applied = 0;
+        try {
+            int distance = 0;
+            for (int piece = frontier; piece <= rangeEnd
+                    && distance < TorrentStreamingDeadlinePolicy.MAX_CRITICAL_PIECES; piece++) {
+                if (piece < firstPiece || piece > lastFilePiece || piece >= torrentPieceCount) continue;
+                if (h.havePiece(piece)) continue;
+                int deadlineMs = TorrentStreamingDeadlinePolicy.deadlineMillisForDistance(distance);
+                if (deadlineMs < 0) continue;
+                h.setPieceDeadline(piece, deadlineMs);
+                applied++;
+                distance++;
+            }
+            t.addonDeadlineFile = file;
+            t.addonDeadlineStart = frontier;
+            t.addonDeadlineEnd = rangeEnd;
+            t.addonDeadlineCount = applied;
+            t.addonDeadlineApplyCount++;
+            t.addonDeadlineLastAt = System.currentTimeMillis();
+            t.addonDeadlineLastError = "";
+        } catch (Throwable ex) {
+            t.addonDeadlinesDisabled = true;
+            t.addonDeadlineLastError = ex.getClass().getSimpleName() + ": "
+                + (ex.getMessage() == null ? "falha JNI ao definir prazo da peça" : ex.getMessage());
+            try { clearAddonPieceDeadlines(t, h, ti); } catch (Throwable ignored) { }
+        }
+    }
+
     private static org.json.JSONObject pieceDiagnosticItem(int piece, TorrentHandle h,
             int[] availability, java.util.Map<Integer, PartialPieceInfo> partialByPiece) throws Exception {
         org.json.JSONObject item = new org.json.JSONObject();
@@ -964,15 +1006,18 @@ public class TorrentEngine {
             out.put("selectedFileTailPriority",
                 t.fromAddon && t.ephemeral ? "DEFAULT" : "file-selection");
             out.put("sequentialDownloadEnabled",
-                t.fromAddon && t.ephemeral
-                    ? t.addonSequentialModeEnabled
-                    : TorrentPieceWindowPolicy.useSequentialDownload(false));
-            out.put("sequentialModeInitialized", t.addonSequentialModeInitialized);
-            out.put("contiguousAheadBytes", t.addonContiguousAheadBytes);
-            out.put("sequentialModeSwitchCount", t.addonSequentialModeSwitchCount);
-            out.put("sequentialModeLastChangeAt", t.addonSequentialModeLastChangeAt);
-            out.put("sequentialResumeAheadBytes", TorrentPieceWindowPolicy.SEQUENTIAL_RESUME_AHEAD_BYTES);
-            out.put("rarestFirstStartAheadBytes", TorrentPieceWindowPolicy.RAREST_FIRST_START_AHEAD_BYTES);
+                TorrentPieceWindowPolicy.useSequentialDownload(t.fromAddon && t.ephemeral));
+            out.put("piecePickerMode",
+                t.fromAddon && t.ephemeral ? "rarest-first + time-critical deadlines" : "legacy sequential");
+            out.put("pieceDeadlineStart", t.addonDeadlineStart);
+            out.put("pieceDeadlineEnd", t.addonDeadlineEnd);
+            out.put("pieceDeadlineCount", t.addonDeadlineCount);
+            out.put("pieceDeadlineApplyCount", t.addonDeadlineApplyCount);
+            out.put("pieceDeadlineLastAt", t.addonDeadlineLastAt);
+            out.put("pieceDeadlinesDisabled", t.addonDeadlinesDisabled);
+            out.put("pieceDeadlineLastError", t.addonDeadlineLastError);
+            out.put("pieceDeadlineFirstMs", TorrentStreamingDeadlinePolicy.FIRST_DEADLINE_MS);
+            out.put("pieceDeadlineStepMs", TorrentStreamingDeadlinePolicy.DEADLINE_STEP_MS);
             out.put("diskQueueLimitMiB", MAX_QUEUED_DISK_MIB);
             out.put("boostedPlaybackWindowBytes",
                 t.fromAddon && t.ephemeral ? 64L * MIB : 0L);
@@ -990,7 +1035,7 @@ public class TorrentEngine {
             out.put("frontierPieceBlocksWriting", frontierPartial != null ? frontierPartial.writing() : 0);
             out.put("frontierPieceBlocksRequested", frontierPartial != null ? frontierPartial.requested() : 0);
             out.put("priorityStrategy", t.fromAddon && t.ephemeral
-                ? "frontier-gradient-v2" : "full-window-top-priority");
+                ? "frontier-gradient-v3-time-critical" : "full-window-top-priority");
             out.put("pieceIsolationResetCount", t.addonPieceIsolationResetCount);
             out.put("pieceIsolationSentinelPiece", t.addonPieceIsolationSentinelPiece);
             out.put("pieceIsolationSentinelPriority", t.addonPieceIsolationSentinelPriority);
