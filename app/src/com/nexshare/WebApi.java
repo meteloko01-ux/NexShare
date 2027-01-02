@@ -4180,6 +4180,7 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsSegments", hls.generatedSegments());
             put(out, "hlsHttpBytesSent", hls.httpBytesSent());
             put(out, "hlsProcessAlive", hls.processAlive());
+            put(out, "hlsSessionSplitByTime", hls.splitByTime);
             put(out, "hlsSessionPlaylistRequests", hls.playlistRequests());
             put(out, "hlsSessionSegmentRequests", hls.segmentRequests());
             put(out, "hlsSessionLastPlaylistAt", hls.lastPlaylistAt());
@@ -4203,6 +4204,7 @@ public class WebApi implements HttpServer.Handler {
             put(out, "hlsSegments", 0);
             put(out, "hlsHttpBytesSent", 0);
             put(out, "hlsProcessAlive", false);
+            put(out, "hlsSessionSplitByTime", false);
             put(out, "hlsSessionPlaylistRequests", 0);
             put(out, "hlsSessionSegmentRequests", 0);
             put(out, "hlsSessionLastPlaylistAt", 0);
