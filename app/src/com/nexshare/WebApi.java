@@ -3614,11 +3614,15 @@ public class WebApi implements HttpServer.Handler {
             } else {
                 int season = 0, episode = 0;
                 String[] idParts = id.split(":");
-                if (idParts.length > 1) {
-                    try { season = Integer.parseInt(idParts[1]); } catch (Exception ignored) { }
+                // IMDb IDs are tt123:season:episode; TMDB IDs are tmdb:123:season:episode.
+                // The "tmdb" prefix and numeric TMDB ID are not season coordinates.
+                int coordinateOffset = idParts.length > 0
+                    && "tmdb".equalsIgnoreCase(idParts[0]) ? 2 : 1;
+                if (idParts.length > coordinateOffset) {
+                    try { season = Integer.parseInt(idParts[coordinateOffset]); } catch (Exception ignored) { }
                 }
-                if (idParts.length > 2) {
-                    try { episode = Integer.parseInt(idParts[2]); } catch (Exception ignored) { }
+                if (idParts.length > coordinateOffset + 1) {
+                    try { episode = Integer.parseInt(idParts[coordinateOffset + 1]); } catch (Exception ignored) { }
                 }
 
                 List<BeTorCatalog.Torrent> torrents = BeTorCatalog.torrents(type, id, season, episode);
@@ -3636,11 +3640,11 @@ public class WebApi implements HttpServer.Handler {
                     JSONObject stream = new JSONObject();
                     put(stream, "name", "BeTor • " + torrent.provider);
                     StringBuilder title = new StringBuilder(torrent.name == null ? "Torrent" : torrent.name);
-                    title.append("\\nSeeds: ").append(torrent.seeds < 0 ? "?" : String.valueOf(torrent.seeds));
+                    title.append("\nSeeds: ").append(torrent.seeds < 0 ? "?" : String.valueOf(torrent.seeds));
                     title.append(" • Peers: ").append(torrent.peers < 0 ? "?" : String.valueOf(torrent.peers));
                     if (torrent.languages != null && !torrent.languages.isEmpty()) title.append(" • ").append(torrent.languages);
                     if (torrent.size > 0) title.append(" • ").append(addonFormatBytes(torrent.size));
-                    title.append("\\n▶ reproduzir pelo NexShare");
+                    title.append("\n▶ reproduzir pelo NexShare");
                     put(stream, "title", title.toString());
 
                     StringBuilder url = new StringBuilder(base).append("/addon/").append(key)

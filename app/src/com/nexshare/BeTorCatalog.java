@@ -52,6 +52,8 @@ final class BeTorCatalog {
     private static volatile String lastLookupStatus = "Nenhuma consulta BeTor recebida";
     private static volatile String lastLookupError = "";
     private static volatile int lastLookupCount;
+    private static volatile int lastLookupCandidateCount;
+    private static volatile int lastLookupRejectedEpisodeCount;
     private static volatile long lastDeepSearchStartedAt;
     private static volatile long lastDeepSearchFinishedAt;
     private static volatile String lastDeepSearchTitle = "";
@@ -69,6 +71,8 @@ final class BeTorCatalog {
             out.put("lastLookupStatus", lastLookupStatus);
             out.put("lastLookupError", lastLookupError);
             out.put("lastLookupCount", lastLookupCount);
+            out.put("lastLookupCandidateCount", lastLookupCandidateCount);
+            out.put("lastLookupRejectedEpisodeCount", lastLookupRejectedEpisodeCount);
             out.put("deepSearchStartedAt", lastDeepSearchStartedAt);
             out.put("deepSearchFinishedAt", lastDeepSearchFinishedAt);
             out.put("deepSearchTitle", lastDeepSearchTitle);
@@ -318,6 +322,8 @@ final class BeTorCatalog {
         lastLookupStatus = "Consultando índice BeTor";
         lastLookupError = "";
         lastLookupCount = 0;
+        lastLookupCandidateCount = 0;
+        lastLookupRejectedEpisodeCount = 0;
 
         IdParts parts = parseId(rawId);
         if (parts.imdb.isEmpty() && parts.tmdb.isEmpty()) {
@@ -348,8 +354,13 @@ final class BeTorCatalog {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
                     Torrent torrent = torrentFromApi(item, season, episode);
-                    if (torrent != null && isExactEpisode(torrent, season, episode)) {
-                        addTorrentUnique(found, seenHashes, torrent);
+                    if (torrent != null) {
+                        lastLookupCandidateCount++;
+                        if (isExactEpisode(torrent, season, episode)) {
+                            addTorrentUnique(found, seenHashes, torrent);
+                        } else {
+                            lastLookupRejectedEpisodeCount++;
+                        }
                     }
                 }
             } catch (IOException e) {
@@ -373,9 +384,12 @@ final class BeTorCatalog {
                 String detailPath = "/imdb/" + parts.imdb + "/season/" + season + "/";
                 List<Torrent> pageTorrents = torrentsFromHtml(
                     fetchSitePage(detailPath), season, episode);
+                lastLookupCandidateCount += pageTorrents.size();
                 for (Torrent torrent : pageTorrents) {
                     if (isExactEpisode(torrent, season, episode)) {
                         addTorrentUnique(found, seenHashes, torrent);
+                    } else {
+                        lastLookupRejectedEpisodeCount++;
                     }
                 }
             } catch (IOException e) {
@@ -409,7 +423,11 @@ final class BeTorCatalog {
                         if (item == null || item.optBoolean("torrent_is_dead", false)) continue;
                         Torrent torrent = torrentFromApi(item, season, episode);
                         if (torrent == null) continue;
-                        if (exactEpisode && !isExactEpisode(torrent, season, episode)) continue;
+                        lastLookupCandidateCount++;
+                        if (exactEpisode && !isExactEpisode(torrent, season, episode)) {
+                            lastLookupRejectedEpisodeCount++;
+                            continue;
+                        }
                         addTorrentUnique(found, seenHashes, torrent);
                     }
                     if (items.length() < 100) break;
@@ -436,6 +454,8 @@ final class BeTorCatalog {
         lastLookupDurationMs = System.currentTimeMillis() - lookupStarted;
         if (!found.isEmpty()) {
             lastLookupStatus = "Fontes encontradas no índice BeTor";
+        } else if (lastLookupCandidateCount > 0 && lastLookupRejectedEpisodeCount > 0) {
+            lastLookupStatus = "Torrents encontrados, mas rejeitados pela validação do episódio";
         } else {
             lastLookupStatus = "Nenhuma fonte indexada; busca profunda: " + lastDeepSearchStatus;
         }
