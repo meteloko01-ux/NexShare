@@ -32,7 +32,7 @@ jobs:
           $buildPath = Join-Path $env:GITHUB_WORKSPACE 'build.ps1'
           $build = [System.IO.File]::ReadAllText($buildPath)
           $oldId = '$appId = ''com.nexshare'''
-          $newId = '$appId = ''com.nexshare.securitytest.betorstreams'''
+          $newId = '$appId = ''com.nexshare.securitytest.betorstreams.v1080'''
           if (-not $build.Contains($oldId)) {
             throw 'Could not locate the normal package ID assignment in build.ps1; refusing to build with the production ID.'
           }
@@ -42,9 +42,9 @@ jobs:
           $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'app/AndroidManifest.xml'
           $manifest = [System.IO.File]::ReadAllText($manifestPath)
           $oldPackage = 'package="com.nexshare"'
-          $newPackage = 'package="com.nexshare.securitytest.betorstreams"'
+          $newPackage = 'package="com.nexshare.securitytest.betorstreams.v1080"'
           $oldLabel = 'android:label="NexShare"'
-          $newLabel = 'android:label="NexShare BeTor Streams Test"'
+          $newLabel = 'android:label="NexShare BeTor Streams Test 1.10.80"'
           if (-not $manifest.Contains($oldPackage)) {
             throw 'Could not locate the original manifest package ID.'
           }
@@ -55,7 +55,7 @@ jobs:
           $manifest = $manifest.Replace($oldLabel, $newLabel)
           [System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
 
-          Write-Host 'Isolated package ID: com.nexshare.securitytest.betorstreams'
+          Write-Host 'Isolated package ID: com.nexshare.securitytest.betorstreams.v1080'
           Write-Host 'The original installed package com.nexshare will not be replaced.'
 
       - name: Install build toolchain and dependencies
@@ -104,7 +104,7 @@ jobs:
           $normalInfo = @(& $aapt dump badging $normalApk)
           if ($LASTEXITCODE -ne 0) { throw 'aapt inspection failed for standard-test APK.' }
           $normalInfo | Select-String "package: name=|application-label:"
-          if (-not (@($normalInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest.betorstreams'") }).Count)) {
+          if (-not (@($normalInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest.betorstreams.v1080'") }).Count)) {
             throw 'Standard-test APK package ID is not isolated.'
           }
           if (-not (@($normalInfo | Where-Object { $_.StartsWith("application-label:'NexShare BeTor Streams Test'") }).Count)) {
@@ -114,8 +114,8 @@ jobs:
           $rootInfo = @(& $aapt dump badging $rootApk)
           if ($LASTEXITCODE -ne 0) { throw 'aapt inspection failed for Root APK.' }
           $rootInfo | Select-String "package: name=|application-label:"
-          if (-not (@($rootInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.root.betorstreams'") }).Count)) {
-            throw 'Root APK package ID is not com.nexshare.root.betorstreams.'
+          if (-not (@($rootInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.root.betorstreams.v1080'") }).Count)) {
+            throw 'Root APK package ID is not com.nexshare.root.betorstreams.v1080.'
           }
           if (-not (@($rootInfo | Where-Object { $_.StartsWith("application-label:'NexShare Root BeTor Streams'") }).Count)) {
             throw 'Root APK label is incorrect; expected NexShare Root BeTor Streams.'
