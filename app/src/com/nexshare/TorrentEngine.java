@@ -671,11 +671,15 @@ public class TorrentEngine {
             }
 
             if (stream >= 0 && stream < n) {
-                // Add-on streaming boosts the current playback pieces below; the rest of the
-                // selected file uses normal rarest-first. Libtorrent documents that global
-                // sequential mode is not ideal for streaming media.
+                // Start selected-file streaming sequentially to establish a contiguous prefix.
+                // prioritizeStreamingWindow() switches to rarest-first only after a large,
+                // measured contiguous reserve is safely ahead of FFmpeg.
                 if (TorrentPieceWindowPolicy.useSequentialDownload(t.fromAddon && t.ephemeral)) {
                     h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+                    if (t.fromAddon && t.ephemeral) {
+                        t.addonSequentialModeInitialized = true;
+                        t.addonSequentialModeEnabled = true;
+                    }
                 } else {
                     h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
                 }
@@ -700,6 +704,24 @@ public class TorrentEngine {
         } catch (Throwable ignored) { }
     }
 
+    /** Toggle the add-on torrent picker only when the continuous playback reserve crosses a threshold. */
+    private static void updateAddonSequentialMode(DownloadManager.Task t, TorrentHandle h,
+                                                   long contiguousAheadBytes) {
+        if (t == null || h == null) return;
+        boolean current = !t.addonSequentialModeInitialized || t.addonSequentialModeEnabled;
+        boolean desired = TorrentPieceWindowPolicy.shouldUseSequentialDownload(
+            true, current, contiguousAheadBytes);
+        t.addonContiguousAheadBytes = Math.max(0L, contiguousAheadBytes);
+        if (!t.addonSequentialModeInitialized || current != desired) {
+            if (desired) h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+            else h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+            t.addonSequentialModeEnabled = desired;
+            t.addonSequentialModeInitialized = true;
+            t.addonSequentialModeSwitchCount++;
+            t.addonSequentialModeLastChangeAt = System.currentTimeMillis();
+        }
+    }
+
     /**
      * Prioritize a bounded window beginning at the first missing piece of the selected file.
      * Libtorrent's file-level priority applies equally to every piece in that file; assigning
@@ -722,11 +744,15 @@ public class TorrentEngine {
             boolean isolate = t.fromAddon && t.ephemeral;
             long fileOffset = fs.fileOffset(file);
             long contiguous = Math.min(fileContiguous(t, file), size);
-            // For add-on streams, advance the bounded torrent window only as FFmpeg consumes
-            // verified input. Downloaded-contiguous bytes alone must not move it forward while
-            // the HLS client has stopped consuming media.
+            long playbackRead = Math.min(contiguous, Math.max(0L, t.addonPlaybackReadBytes));
+            long contiguousAhead = Math.max(0L, contiguous - playbackRead);
+            if (isolate) {
+                updateAddonSequentialMode(t, h, contiguousAhead);
+            }
+            // Keep the playback-priority window tied to bytes FFmpeg actually consumed.
+            // The remainder of the selected file remains downloadable at DEFAULT priority.
             long schedulingPosition = TorrentPieceWindowPolicy.frontierBytes(
-                isolate, contiguous, t.addonPlaybackReadBytes, size);
+                isolate, contiguous, playbackRead, size);
             long absoluteFrontier = Math.min(fileOffset + schedulingPosition, fileOffset + size - 1);
             int frontier = (int) (absoluteFrontier / pieceLength);
             frontier = Math.max(first, Math.min(last, frontier));
@@ -938,7 +964,15 @@ public class TorrentEngine {
             out.put("selectedFileTailPriority",
                 t.fromAddon && t.ephemeral ? "DEFAULT" : "file-selection");
             out.put("sequentialDownloadEnabled",
-                TorrentPieceWindowPolicy.useSequentialDownload(t.fromAddon && t.ephemeral));
+                t.fromAddon && t.ephemeral
+                    ? t.addonSequentialModeEnabled
+                    : TorrentPieceWindowPolicy.useSequentialDownload(false));
+            out.put("sequentialModeInitialized", t.addonSequentialModeInitialized);
+            out.put("contiguousAheadBytes", t.addonContiguousAheadBytes);
+            out.put("sequentialModeSwitchCount", t.addonSequentialModeSwitchCount);
+            out.put("sequentialModeLastChangeAt", t.addonSequentialModeLastChangeAt);
+            out.put("sequentialResumeAheadBytes", TorrentPieceWindowPolicy.SEQUENTIAL_RESUME_AHEAD_BYTES);
+            out.put("rarestFirstStartAheadBytes", TorrentPieceWindowPolicy.RAREST_FIRST_START_AHEAD_BYTES);
             out.put("diskQueueLimitMiB", MAX_QUEUED_DISK_MIB);
             out.put("boostedPlaybackWindowBytes",
                 t.fromAddon && t.ephemeral ? 64L * MIB : 0L);

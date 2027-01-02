@@ -60,6 +60,12 @@ public class DownloadManager {
         public volatile long addonLastAccess;
         /** Position already read from the torrent source and written into FFmpeg's input pipe. */
         public volatile long addonPlaybackReadBytes;
+        /** Adaptive picker mode and measured contiguous reserve ahead of FFmpeg. */
+        public volatile boolean addonSequentialModeInitialized;
+        public volatile boolean addonSequentialModeEnabled;
+        public volatile long addonContiguousAheadBytes;
+        public volatile int addonSequentialModeSwitchCount;
+        public volatile long addonSequentialModeLastChangeAt;
         /** Per-piece isolation is used only for temporary addon playback, never normal downloads. */
         public volatile boolean addonPieceIsolationReady;
         public volatile boolean addonPieceIsolationDirty;
@@ -108,6 +114,11 @@ public class DownloadManager {
                     o.put("pieceIsolationSentinelPriority", addonPieceIsolationSentinelPriority);
                     o.put("pieceIsolationLastResetAt", addonPieceIsolationLastResetAt);
                     o.put("playbackReadBytes", addonPlaybackReadBytes);
+                    o.put("sequentialModeInitialized", addonSequentialModeInitialized);
+                    o.put("sequentialModeEnabled", addonSequentialModeEnabled);
+                    o.put("contiguousAheadBytes", addonContiguousAheadBytes);
+                    o.put("sequentialModeSwitchCount", addonSequentialModeSwitchCount);
+                    o.put("sequentialModeLastChangeAt", addonSequentialModeLastChangeAt);
                 }
                 if (awaitingSelection) o.put("awaitingSelection", true);
                 if (selected != null) {

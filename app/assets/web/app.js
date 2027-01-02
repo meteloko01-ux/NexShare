@@ -5766,7 +5766,13 @@ function PlaybackCenter(body, win) {
        kv('Âncora da janela do torrent', pd.playbackFrontierPiece == null ? '—' : '#' + pd.playbackFrontierPiece),
        kv('Download do arquivo em segundo plano', pd.selectedFileBackgroundDownload ? 'Ativado · arquivo inteiro' : 'Não aplicável'),
        kv('Prioridade da cauda do arquivo', pd.selectedFileTailPriority || '—'),
-       kv('Busca sequencial global', pd.sequentialDownloadEnabled ? 'Ativada' : 'Desativada · rarest-first'),
+       kv('Modo do torrent', pd.sequentialModeInitialized
+         ? (pd.sequentialDownloadEnabled ? 'Sequencial · preenchendo continuidade' : 'Rarest-first · baixando restante')
+         : 'Aguardando metadados'),
+       kv('Reserva contínua à frente', fmtSize(pd.contiguousAheadBytes || 0)),
+       kv('Trocas de estratégia', pd.sequentialModeSwitchCount || 0),
+       kv('Volta ao sequencial em', fmtSize(pd.sequentialResumeAheadBytes || 0)),
+       kv('Libera rarest-first em', fmtSize(pd.rarestFirstStartAheadBytes || 0)),
        kv('Fila máxima de gravação', (pd.diskQueueLimitMiB || 0) + ' MiB'),
        kv('Janela com prioridade extra', fmtSize(pd.boostedPlaybackWindowBytes || 0)),
        kv('Estratégia de prioridade', pd.priorityStrategy),

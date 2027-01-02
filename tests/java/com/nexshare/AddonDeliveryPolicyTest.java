@@ -82,10 +82,21 @@ public final class AddonDeliveryPolicyTest {
             "selected add-on file tail remains downloadable in background");
         check(!TorrentPieceWindowPolicy.keepSelectedFileTailDownloadable(false),
             "background tail policy is add-on specific");
-        check(!TorrentPieceWindowPolicy.useSequentialDownload(true),
-            "addon streaming uses priority-based rarest-first instead of global sequential");
+        check(TorrentPieceWindowPolicy.useSequentialDownload(true),
+            "addon stream starts sequentially to build a contiguous prefix");
         check(TorrentPieceWindowPolicy.useSequentialDownload(false),
             "legacy download retains sequential mode");
+        long mib = 1024L * 1024L;
+        check(TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, true, 511L * mib),
+            "stay sequential until 512 MiB contiguous reserve");
+        check(!TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, true, 512L * mib),
+            "switch to rarest-first after 512 MiB contiguous reserve");
+        check(!TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, false, 257L * mib),
+            "stay rarest-first while reserve remains above 256 MiB");
+        check(TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, false, 256L * mib),
+            "return to sequential when reserve reaches 256 MiB");
+        check(TorrentPieceWindowPolicy.shouldUseSequentialDownload(false, false, 1024L * mib),
+            "non-addon download behavior remains sequential");
         check(TorrentPieceWindowPolicy.sentinelShouldBeDefault(true),
             "interior selected-file sentinel expects background DEFAULT priority");
         check(!TorrentPieceWindowPolicy.sentinelShouldBeDefault(false),
