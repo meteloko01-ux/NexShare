@@ -107,8 +107,8 @@ jobs:
           if (-not (@($normalInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.securitytest.betorstreams.v1080'") }).Count)) {
             throw 'Standard-test APK package ID is not isolated.'
           }
-          if (-not (@($normalInfo | Where-Object { $_.StartsWith("application-label:'NexShare BeTor Streams Test'") }).Count)) {
-            throw 'Standard-test APK label is incorrect.'
+          if (-not (@($normalInfo | Where-Object { $_.StartsWith("application-label:'NexShare BeTor Streams Test 1.10.80'") }).Count)) {
+            throw 'Standard-test APK label is incorrect for v1.10.80.'
           }
 
           $rootInfo = @(& $aapt dump badging $rootApk)
@@ -117,8 +117,8 @@ jobs:
           if (-not (@($rootInfo | Where-Object { $_.StartsWith("package: name='com.nexshare.root.betorstreams.v1080'") }).Count)) {
             throw 'Root APK package ID is not com.nexshare.root.betorstreams.v1080.'
           }
-          if (-not (@($rootInfo | Where-Object { $_.StartsWith("application-label:'NexShare Root BeTor Streams'") }).Count)) {
-            throw 'Root APK label is incorrect; expected NexShare Root BeTor Streams.'
+          if (-not (@($rootInfo | Where-Object { $_.StartsWith("application-label:'NexShare Root BeTor Streams 1.10.80'") }).Count)) {
+            throw 'Root APK label is incorrect for v1.10.80.'
           }
 
           & $apksigner verify --verbose $normalApk
