@@ -82,21 +82,28 @@ public final class AddonDeliveryPolicyTest {
             "selected add-on file tail remains downloadable in background");
         check(!TorrentPieceWindowPolicy.keepSelectedFileTailDownloadable(false),
             "background tail policy is add-on specific");
-        check(TorrentPieceWindowPolicy.useSequentialDownload(true),
-            "addon stream starts sequentially to build a contiguous prefix");
+        check(!TorrentPieceWindowPolicy.useSequentialDownload(true),
+            "add-on stream uses rarest-first; deadlines drive urgent pieces");
         check(TorrentPieceWindowPolicy.useSequentialDownload(false),
             "legacy download retains sequential mode");
-        long mib = 1024L * 1024L;
-        check(TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, true, 511L * mib),
-            "stay sequential until 512 MiB contiguous reserve");
-        check(!TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, true, 512L * mib),
-            "switch to rarest-first after 512 MiB contiguous reserve");
-        check(!TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, false, 257L * mib),
-            "stay rarest-first while reserve remains above 256 MiB");
-        check(TorrentPieceWindowPolicy.shouldUseSequentialDownload(true, false, 256L * mib),
-            "return to sequential when reserve reaches 256 MiB");
-        check(TorrentPieceWindowPolicy.shouldUseSequentialDownload(false, false, 1024L * mib),
-            "non-addon download behavior remains sequential");
+        check(TorrentStreamingDeadlinePolicy.MAX_CRITICAL_PIECES == 4,
+            "only four upcoming pieces receive deadlines");
+        check(TorrentStreamingDeadlinePolicy.deadlineMillisForDistance(0) == 3000,
+            "next missing piece gets a 3-second deadline");
+        check(TorrentStreamingDeadlinePolicy.deadlineMillisForDistance(1) == 6000,
+            "second missing piece gets a 6-second deadline");
+        check(TorrentStreamingDeadlinePolicy.deadlineMillisForDistance(2) == 9000,
+            "third missing piece gets a 9-second deadline");
+        check(TorrentStreamingDeadlinePolicy.deadlineMillisForDistance(3) == 12000,
+            "fourth missing piece gets a 12-second deadline");
+        check(TorrentStreamingDeadlinePolicy.deadlineMillisForDistance(4) == -1,
+            "pieces outside the urgent window have no deadline");
+        check(TorrentStreamingDeadlinePolicy.deadlineRangeEnd(38, 100, 200) == 41,
+            "deadline range is limited to four pieces");
+        check(TorrentStreamingDeadlinePolicy.deadlineRangeEnd(199, 205, 200) == 199,
+            "deadline range respects torrent piece count");
+        check(TorrentStreamingDeadlinePolicy.deadlineRangeEnd(-1, 50, 200) == -1,
+            "invalid first piece is rejected");
         check(TorrentPieceWindowPolicy.sentinelShouldBeDefault(true),
             "interior selected-file sentinel expects background DEFAULT priority");
         check(!TorrentPieceWindowPolicy.sentinelShouldBeDefault(false),
