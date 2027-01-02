@@ -34,7 +34,7 @@ public final class LiveHls {
     private static final long SOURCE_WAIT_MS = 120_000L;
     /** Limit how much addon HLS video FFmpeg can generate beyond what the TV consumed. */
     public static final long DEFAULT_ADDON_AHEAD_LIMIT_BYTES = 128L * 1024L * 1024L;
-    private static final int TARGET_DURATION = 2;
+    private static final int TARGET_DURATION = 3;
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
     private static final AtomicInteger STARTING = new AtomicInteger();
     private static File root;
@@ -53,6 +53,8 @@ public final class LiveHls {
         public final DownloadManager.StreamRef ref;
         /** Disk-backed HLS lead limit captured when this session starts. */
         public final long aheadLimitBytes;
+        /** True when short segments are cut between keyframes for long-GOP sources. */
+        public final boolean splitByTime;
         public volatile long lastAccess = System.currentTimeMillis();
         public volatile boolean closed;
         public volatile Thread feeder;
@@ -81,7 +83,7 @@ public final class LiveHls {
         private volatile int lastSegmentStatus;
 
         Session(String id, String key, File dir, File source, Process process,
-                DownloadManager.StreamRef ref, long aheadLimitBytes) {
+                DownloadManager.StreamRef ref, long aheadLimitBytes, boolean splitByTime) {
             this.id = id;
             this.key = key;
             this.dir = dir;
@@ -90,6 +92,7 @@ public final class LiveHls {
             this.process = process;
             this.ref = ref;
             this.aheadLimitBytes = Math.max(64L * 1024L * 1024L, aheadLimitBytes);
+            this.splitByTime = splitByTime;
         }
 
         public void touch() { lastAccess = System.currentTimeMillis(); }
@@ -265,8 +268,27 @@ public final class LiveHls {
         return session;
     }
 
-    /** Starts FFmpeg and returns immediately; HLS URL remains live while torrent pieces arrive. */
+    /** Starts FFmpeg and returns immediately; regular-player HLS keeps the legacy split mode. */
     public static Session startAsync(Context ctx, File source, DownloadManager.StreamRef ref) throws IOException {
+        return startAsyncMode(ctx, source, ref, true);
+    }
+
+    /**
+     * Addon-only HLS profile. The first attempt aligns TS segment starts to keyframes;
+     * WebApi can retry with splitByTime=true if a long GOP delays the first segment.
+     */
+    public static Session startAddonAsync(Context ctx, File source,
+                                           DownloadManager.StreamRef ref,
+                                           boolean splitByTime) throws IOException {
+        return startAsyncMode(ctx, source, ref, splitByTime);
+    }
+
+    /** Stops only the HLS worker, preserving the temporary torrent for an HLS-mode retry. */
+    public static void stopForRetry(String id) { stop(id, false); }
+
+    private static Session startAsyncMode(Context ctx, File source,
+                                          DownloadManager.StreamRef ref,
+                                          boolean splitByTime) throws IOException {
         STARTING.incrementAndGet();
         try {
             init(ctx);
@@ -328,7 +350,10 @@ public final class LiveHls {
                 cmd.add("-hls_time"); cmd.add("1");
                 cmd.add("-hls_list_size"); cmd.add("120");
                 cmd.add("-hls_delete_threshold"); cmd.add("45");
-                cmd.add("-hls_flags"); cmd.add("delete_segments+temp_file+split_by_time");
+                cmd.add("-hls_flags");
+                cmd.add(splitByTime
+                    ? "delete_segments+temp_file+split_by_time"
+                    : "delete_segments+temp_file");
                 // Do not emit EXT-X-ALLOW-CACHE: webOS TV's native player does not support it.
                 cmd.add("-hls_segment_filename");
                 cmd.add(new File(dir, "seg%06d.ts").getAbsolutePath());
@@ -344,7 +369,8 @@ public final class LiveHls {
                 }
 
                 long aheadLimitBytes = Settings.addonHlsAheadLimitMiB(ctx) * 1024L * 1024L;
-                Session session = new Session(id, key, dir, source, process, ref, aheadLimitBytes);
+                Session session = new Session(id, key, dir, source, process, ref,
+                    aheadLimitBytes, splitByTime);
                 SESSIONS.put(id, session);
                 Thread err = new Thread(() -> drain(session, process.getErrorStream()),
                     "nexshare-hls-err");
