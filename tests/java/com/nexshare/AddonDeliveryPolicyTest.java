@@ -38,6 +38,23 @@ public final class AddonDeliveryPolicyTest {
             "HLS fallback preserved when only one source slot remains");
         check(!AddonDeliveryPolicy.shouldEmitDirectVariant(false, 8),
             "no direct source when file is not verified complete");
-        System.out.println("PASS: completed-file direct delivery policy");
+
+        String samplePlaylist = "#EXTM3U\\n#EXT-X-TARGETDURATION:10\\n"
+            + "#EXTINF:2.002,\\nseg000001.ts\\n"
+            + "#EXTINF:6.006,\\nseg000002.ts\\n"
+            + "#EXTINF:9.600,\\nseg000003.ts\\n";
+        check(HlsPlaylistDurationPolicy.maxSegmentDurationSeconds(samplePlaylist) == 9.6,
+            "measure longest EXTINF");
+        check(HlsPlaylistDurationPolicy.isTargetDurationCompliant(9.6, 10),
+            "9.6 second segment fits 10 second target");
+        check(HlsPlaylistDurationPolicy.isTargetDurationCompliant(10.49, 10),
+            "10.49 rounds to 10 per RFC");
+        check(!HlsPlaylistDurationPolicy.isTargetDurationCompliant(10.5, 10),
+            "10.5 rounds to 11 and violates 10 second target");
+        check(!HlsPlaylistDurationPolicy.isTargetDurationCompliant(0.0, 10),
+            "empty playlist has no compliance sample");
+        check(HlsPlaylistDurationPolicy.maxSegmentDurationSeconds("#EXTM3U\\n#EXTINF:bad,\\n") == 0.0,
+            "malformed EXTINF safely ignored");
+        System.out.println("PASS: completed-file and HLS duration policies");
     }
 }
