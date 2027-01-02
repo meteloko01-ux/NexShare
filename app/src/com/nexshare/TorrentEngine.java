@@ -160,10 +160,11 @@ public class TorrentEngine {
             recent.addLast(new PieceEvent(type, piece, System.currentTimeMillis()));
             while (recent.size() > 48) recent.removeFirst();
         }
-        synchronized org.json.JSONObject snapshot(int firstPiece) {
+        synchronized org.json.JSONObject snapshot(int firstPiece, int frontierPiece) {
             org.json.JSONObject out = new org.json.JSONObject();
             org.json.JSONArray events = new org.json.JSONArray();
             int firstFinished = 0, firstHashFailed = 0;
+            int frontierFinished = 0, frontierHashFailed = 0;
             try {
                 out.put("pieceFinishedTotal", finishedTotal);
                 out.put("hashFailedTotal", hashFailedTotal);
@@ -177,9 +178,15 @@ public class TorrentEngine {
                         if ("piece_finished".equals(e.type)) firstFinished++;
                         else if ("hash_failed".equals(e.type)) firstHashFailed++;
                     }
+                    if (e.piece == frontierPiece) {
+                        if ("piece_finished".equals(e.type)) frontierFinished++;
+                        else if ("hash_failed".equals(e.type)) frontierHashFailed++;
+                    }
                 }
                 out.put("firstPieceFinishedRecent", firstFinished);
                 out.put("firstPieceHashFailedRecent", firstHashFailed);
+                out.put("frontierPieceFinishedRecent", frontierFinished);
+                out.put("frontierPieceHashFailedRecent", frontierHashFailed);
                 out.put("recent", events);
             } catch (Exception ignored) { }
             return out;
@@ -818,6 +825,23 @@ public class TorrentEngine {
      * on the Task. Availability counts connected peers that advertise each piece; seeders
      * are not represented by libtorrent's pieceAvailability() metric.
      */
+    private static org.json.JSONObject pieceDiagnosticItem(int piece, TorrentHandle h,
+            int[] availability, java.util.Map<Integer, PartialPieceInfo> partialByPiece) throws Exception {
+        org.json.JSONObject item = new org.json.JSONObject();
+        item.put("index", piece);
+        item.put("have", h.havePiece(piece));
+        item.put("priority", String.valueOf(h.piecePriority(piece)));
+        item.put("availabilityPeers", availability != null && piece < availability.length
+            ? availability[piece] : -1);
+        PartialPieceInfo partial = partialByPiece.get(piece);
+        item.put("queued", partial != null);
+        item.put("blocksInPiece", partial != null ? partial.blocksInPiece() : 0);
+        item.put("blocksFinished", partial != null ? partial.finished() : 0);
+        item.put("blocksWriting", partial != null ? partial.writing() : 0);
+        item.put("blocksRequested", partial != null ? partial.requested() : 0);
+        return item;
+    }
+
     public org.json.JSONObject pieceDiagnostics(DownloadManager.Task t) {
         org.json.JSONObject out = new org.json.JSONObject();
         TorrentHandle h = handle(t);
@@ -843,11 +867,19 @@ public class TorrentEngine {
                 out.put("error", "invalid selected-file piece range");
                 return out;
             }
+            int pieceLength = ti.pieceLength();
+            long fileOffset = fs.fileOffset(file);
+            long fileSize = fs.fileSize(file);
+            long contiguousBytes = Math.min(fileContiguous(t, file), fileSize);
+            int frontier = -1;
+            if (contiguousBytes < fileSize && pieceLength > 0) {
+                long absoluteFrontier = fileOffset + contiguousBytes;
+                frontier = (int) Math.max(first, Math.min((long) last, absoluteFrontier / pieceLength));
+            }
 
             int windowStart = t.addonPieceWindowStart >= first
                 ? Math.min(last, t.addonPieceWindowStart) : first;
             int[] availability = h.pieceAvailability();
-            int sampleEnd = Math.min(last, first + 5);
             java.util.HashMap<Integer, PartialPieceInfo> partialByPiece = new java.util.HashMap<>();
             int downloadQueueEntries = 0;
             try {
@@ -857,24 +889,32 @@ public class TorrentEngine {
                     partialByPiece.put(partial.pieceIndex(), partial);
                 }
             } catch (Throwable ignored) { }
-            org.json.JSONArray sample = new org.json.JSONArray();
-            for (int piece = first; piece <= sampleEnd; piece++) {
-                org.json.JSONObject item = new org.json.JSONObject();
-                item.put("index", piece);
-                item.put("have", h.havePiece(piece));
-                item.put("priority", String.valueOf(h.piecePriority(piece)));
-                item.put("availabilityPeers", availability != null && piece < availability.length
-                    ? availability[piece] : -1);
-                PartialPieceInfo partial = partialByPiece.get(piece);
-                item.put("queued", partial != null);
-                item.put("blocksInPiece", partial != null ? partial.blocksInPiece() : 0);
-                item.put("blocksFinished", partial != null ? partial.finished() : 0);
-                item.put("blocksWriting", partial != null ? partial.writing() : 0);
-                item.put("blocksRequested", partial != null ? partial.requested() : 0);
-                sample.put(item);
+            org.json.JSONArray initialSample = new org.json.JSONArray();
+            for (int piece = first; piece <= Math.min(last, first + 5); piece++) {
+                initialSample.put(pieceDiagnosticItem(piece, h, availability, partialByPiece));
             }
+            org.json.JSONArray sample = new org.json.JSONArray();
+            if (frontier >= 0) {
+                for (int piece = frontier; piece <= Math.min(last, frontier + 5); piece++) {
+                    sample.put(pieceDiagnosticItem(piece, h, availability, partialByPiece));
+                }
+            }
+            PartialPieceInfo frontierPartial = frontier >= 0 ? partialByPiece.get(frontier) : null;
 
             out.put("fileIndex", file);
+            out.put("contiguousBytes", contiguousBytes);
+            out.put("frontierPiece", frontier);
+            out.put("frontierPieceComplete", frontier < 0);
+            out.put("frontierPieceHave", frontier < 0 || h.havePiece(frontier));
+            out.put("frontierPiecePriority", frontier >= 0 ? String.valueOf(h.piecePriority(frontier)) : "complete");
+            out.put("frontierPieceAvailabilityPeers",
+                frontier >= 0 && availability != null && frontier < availability.length
+                    ? availability[frontier] : -1);
+            out.put("frontierPieceQueued", frontierPartial != null);
+            out.put("frontierPieceBlocksInPiece", frontierPartial != null ? frontierPartial.blocksInPiece() : 0);
+            out.put("frontierPieceBlocksFinished", frontierPartial != null ? frontierPartial.finished() : 0);
+            out.put("frontierPieceBlocksWriting", frontierPartial != null ? frontierPartial.writing() : 0);
+            out.put("frontierPieceBlocksRequested", frontierPartial != null ? frontierPartial.requested() : 0);
             out.put("priorityStrategy", t.fromAddon && t.ephemeral
                 ? "frontier-gradient-v2" : "full-window-top-priority");
             out.put("pieceIsolationResetCount", t.addonPieceIsolationResetCount);
@@ -890,7 +930,7 @@ public class TorrentEngine {
             out.put("firstPieceBlocksRequested", firstPartial != null ? firstPartial.requested() : 0);
             PieceEventHistory pieceHistory = pieceEventHistory.get(t.hash == null ? "" : t.hash);
             out.put("pieceEvents", pieceHistory != null
-                ? pieceHistory.snapshot(first) : new org.json.JSONObject());
+                ? pieceHistory.snapshot(first, frontier) : new org.json.JSONObject());
             out.put("firstPiece", first);
             out.put("lastPiece", last);
             out.put("firstPieceHave", h.havePiece(first));
@@ -903,6 +943,7 @@ public class TorrentEngine {
             out.put("windowStartAvailabilityPeers",
                 availability != null && windowStart < availability.length
                     ? availability[windowStart] : -1);
+            out.put("initialSample", initialSample);
             out.put("sample", sample);
         } catch (Throwable e) {
             try {
