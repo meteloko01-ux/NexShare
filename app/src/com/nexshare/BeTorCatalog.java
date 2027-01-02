@@ -34,7 +34,7 @@ final class BeTorCatalog {
     private static final String SITE = "https://catalogo.betor.top";
     private static final String API = "https://v1.betor.top";
     private static final long PAGE_TTL_MS = 8L * 60L * 1000L;
-    private static final long SEARCH_COOLDOWN_MS = 15L * 60L * 1000L;
+    private static final long SEARCH_COOLDOWN_MS = 2L * 60L * 1000L;
     private static final int MAX_HTML_BYTES = 6 * 1024 * 1024;
     private static final int MAX_JSON_BYTES = 8 * 1024 * 1024;
 
@@ -518,6 +518,76 @@ final class BeTorCatalog {
         return out;
     }
 
+    /**
+     * Resolve a human-readable title for BeTor's provider search. The stream-only
+     * manifest does not advertise metadata, so TITLE_CACHE is normally empty when
+     * Nuvio first asks for a stream. Searching with "tt123..." as q is not useful
+     * for the providers' site search boxes; keep the IMDb/TMDB ID as a separate
+     * filter and send the actual title as q.
+     */
+    private static String resolveSearchTitle(String type, IdParts parts) {
+        String cached = !parts.imdb.isEmpty() ? titleFromCache(parts.imdb) : "";
+        if (isUsableSearchTitle(cached)) return cleanTitle(cached);
+
+        String metadataType = "series".equals(type) ? "series" : "movie";
+        if (!parts.imdb.isEmpty()) {
+            // Cinemeta resolves IMDb IDs without an API key. It is used only to
+            // obtain the search phrase; no catalog or metadata is added to Nuvio.
+            try {
+                String body = fetchText(
+                    "https://v3-cinemeta.strem.io/meta/" + metadataType + "/"
+                        + encode(parts.imdb) + ".json",
+                    2500, 6000, 1024 * 1024, "application/json");
+                JSONObject root = new JSONObject(body);
+                JSONObject meta = root.optJSONObject("meta");
+                String name = meta == null ? "" : firstNonEmpty(
+                    meta.optString("name", ""), meta.optString("title", ""));
+                name = cleanTitle(name);
+                if (isUsableSearchTitle(name)) {
+                    TITLE_CACHE.put(parts.imdb, name);
+                    return name;
+                }
+            } catch (Exception ignored) { }
+
+            // If Cinemeta is unreachable, try the title page already used by BeTor.
+            try {
+                JSONObject localMeta = meta(metadataType, parts.imdb);
+                String name = cleanTitle(localMeta.optString("name", ""));
+                if (isUsableSearchTitle(name)) {
+                    TITLE_CACHE.put(parts.imdb, name);
+                    return name;
+                }
+            } catch (Exception ignored) { }
+        }
+
+        if (!parts.tmdb.isEmpty()) {
+            // TMDB IDs are also accepted by the manifest. Resolve them through the
+            // public title page so the same multi-provider search can use a title.
+            try {
+                String mediaPath = "series".equals(type) ? "tv" : "movie";
+                String html = fetchText(
+                    "https://www.themoviedb.org/" + mediaPath + "/" + encode(parts.tmdb),
+                    2500, 6000, MAX_HTML_BYTES,
+                    "text/html,application/xhtml+xml");
+                String name = cleanTitle(innerText(html, "h2"));
+                if (!isUsableSearchTitle(name)) {
+                    name = cleanTitle(firstMatch(html,
+                        "(?is)<meta\\b[^>]*property\\s*=\\s*['\\"]og:title['\\"][^>]*content\\s*=\\s*['\\"]([^'\\"]+)['\\"]"));
+                }
+                if (isUsableSearchTitle(name)) return name;
+            } catch (Exception ignored) { }
+        }
+
+        return !parts.imdb.isEmpty() ? parts.imdb : parts.tmdb;
+    }
+
+    private static boolean isUsableSearchTitle(String title) {
+        if (title == null || title.trim().isEmpty()) return false;
+        String value = title.trim();
+        return !value.matches("(?i)^tt[0-9]+$")
+            && !value.matches("^[0-9]+$");
+    }
+
     private static void startSearchAsync(String type, IdParts parts, int season, int episode) {
         String identity = !parts.imdb.isEmpty() ? "imdb:" + parts.imdb : "tmdb:" + parts.tmdb;
         String key = ("series".equals(type) ? "tv:" : "movie:") + identity
@@ -527,21 +597,32 @@ final class BeTorCatalog {
         if (previous != null && now - previous < SEARCH_COOLDOWN_MS) return;
         if (!SEARCH_IN_FLIGHT.add(key)) return;
         SEARCH_STARTED.put(key, now);
-        String title = !parts.imdb.isEmpty() ? titleFromCache(parts.imdb) : "";
-        if (title.isEmpty()) title = !parts.imdb.isEmpty() ? parts.imdb : parts.tmdb;
-        final String itemTitle = title;
+        final String itemTitle = resolveSearchTitle(type, parts);
         final String itemType = "series".equals(type) ? "tv" : "movie";
+        final String itemId = identity;
         Thread thread = new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     StringBuilder url = new StringBuilder("/v1/search/?q=").append(encode(itemTitle));
                     if (!parts.imdb.isEmpty()) url.append("&imdb_id=").append(encode(parts.imdb));
                     else url.append("&tmdb_id=").append(encode(parts.tmdb));
-                    url.append("&item_type=").append(itemType).append("&deep=2&scrape_timeout=30&process_raw_item_timeout=30");
+                    // Omitting the provider parameter is intentional: BeTor searches
+                    // every registered provider together (including rede-torrent and
+                    // bludv) and merges the processed results into one response.
+                    url.append("&item_type=").append(itemType)
+                        .append("&deep=3&scrape_timeout=30&process_raw_item_timeout=30");
                     if (season > 0) url.append("&season=").append(season);
                     if (episode > 0) url.append("&episode=").append(episode);
-                    fetchApi(url.toString(), 35000);
-                } catch (Exception ignored) {
+                    JSONObject response = fetchApi(url.toString(), 65000);
+                    JSONArray items = response.optJSONArray("items");
+                    if (items == null) items = response.optJSONArray("results");
+                    int count = items == null ? 0 : items.length();
+                    android.util.Log.i("NexShare-BeTor",
+                        "Busca conjunta concluída para " + itemId + " (" + itemTitle
+                            + "): " + count + " resultado(s) indexado(s).");
+                } catch (Exception e) {
+                    android.util.Log.w("NexShare-BeTor",
+                        "Falha na busca conjunta para " + itemId + " (" + itemTitle + ")", e);
                 } finally {
                     SEARCH_IN_FLIGHT.remove(key);
                 }
